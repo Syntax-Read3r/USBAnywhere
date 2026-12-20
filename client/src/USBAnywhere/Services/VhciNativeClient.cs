@@ -623,6 +623,7 @@ public static class VhciNativeClient
             Port = port,
             BusId = busId,
             ServerIP = host,
+            ServicePort = int.TryParse(ReadAsciiZ(rec.Slice(0x028, ServiceSize)), out var service) ? service : 0,
             VendorId = vid,
             ProductId = pid,
             Description = desc,

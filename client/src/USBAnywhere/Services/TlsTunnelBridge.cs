@@ -11,7 +11,7 @@ namespace USBAnywhere.Services;
 /// <summary>
 /// Loopback TCP-to-TLS bridge allowing the native USB/IP kernel driver to attach over pinned TLS 1.2/1.3.
 /// </summary>
-public sealed class TlsTunnelBridge : IDisposable
+public sealed partial class TlsTunnelBridge : IDisposable
 {
     private readonly string _remoteHost;
     private readonly int _remoteTlsPort;

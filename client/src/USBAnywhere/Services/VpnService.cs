@@ -17,6 +17,9 @@ namespace USBAnywhere.Services
     /// </summary>
     public class VpnService : IVpnService
     {
+        private readonly IConfigService? _config;
+        public VpnService(IConfigService? config = null) => _config = config;
+
         private string _currentConfig = string.Empty;
 
         public bool IsAvailable => IsTailscaleInstalled() || IsZeroTierInstalled() || IsWireGuardInstalled();
@@ -322,6 +325,7 @@ namespace USBAnywhere.Services
             {
                 using var tcp = new TcpClient();
                 using var cts = new CancellationTokenSource(1000);
+                if (_config?.Secure?.ForbidLegacy(ip) == true) return false;
                 await tcp.ConnectAsync(ip, 3240, cts.Token);
                 return tcp.Connected;
             }

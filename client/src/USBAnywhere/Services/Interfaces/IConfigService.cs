@@ -7,6 +7,10 @@ namespace USBAnywhere.Services.Interfaces;
 
 public interface IConfigService
 {
+#if WINDOWS
+    internal SecurePairing? Secure => null;
+#endif
+    internal bool AllowDiscovery => true;
     AppConfig Load();
     void Save(AppConfig config);
     void SetLanguage(string language);

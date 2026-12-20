@@ -63,6 +63,9 @@ public class ConnectionMonitorService : IConnectionMonitorService, IDisposable
     /// </summary>
     public void AddDevice(string serverIP, string busId, bool autoReconnect = true, string? receiveMode = null, bool initiallyConnected = true, string? hardwareId = null, bool matchByHardwareId = true)
     {
+        if (_favorites is FavoritesService service && service.Protected(serverIP) &&
+            !_favorites.GetFavorites().Any(f => f.ServerIP == serverIP && f.BusId == busId &&
+                service.CanReconnect(f, sessionActive: true))) return;
         var normalizedHwId = string.IsNullOrWhiteSpace(hardwareId) ? null : hardwareId.Trim().ToLowerInvariant();
         lock (_lock)
         {
@@ -110,6 +113,8 @@ public class ConnectionMonitorService : IConnectionMonitorService, IDisposable
     {
         lock (_lock)
         {
+            foreach (var d in _monitoredDevices.Where(d => d.ServerIP == serverIP && d.BusId == busId))
+                d.Retries.Cancel();
             _monitoredDevices.RemoveAll(d => d.ServerIP == serverIP && d.BusId == busId);
         }
     }
@@ -121,6 +126,7 @@ public class ConnectionMonitorService : IConnectionMonitorService, IDisposable
     {
         lock (_lock)
         {
+            foreach (var d in _monitoredDevices) d.Retries.Cancel();
             _monitoredDevices.Clear();
         }
     }
@@ -277,6 +283,32 @@ public class ConnectionMonitorService : IConnectionMonitorService, IDisposable
                     string.Equals(f.HardwareId, device.HardwareId, StringComparison.OrdinalIgnoreCase));
             }
 
+            if (_favorites is FavoritesService service && (service.Protected(device.ServerIP) || fav?.SecureProfileId != null))
+            {
+                if (fav == null || !service.CanReconnect(fav, sessionActive: true))
+                {
+                    RemoveDevice(device.ServerIP, device.BusId);
+                    return;
+                }
+                var priorBus = device.BusId;
+                var op = await service.ReconnectSecureAsync(fav,
+                    SessionIsolationService.GetCurrentSessionInfo().IsCurrentSessionActive, device.Retries.Token);
+                lock (_lock)
+                {
+                    if (!_monitoredDevices.Contains(device)) return;
+                    device.ServerIP = fav.ServerIP;
+                    device.BusId = fav.BusId;
+                    if (!op.Success) return;
+                    device.IsConnected = true;
+                    device.ReconnectAttempts = 0;
+                }
+                ConnectionRestored?.Invoke(this, new ConnectionRestoredEventArgs
+                {
+                    ServerIP = fav.ServerIP, BusId = fav.BusId, PreviousBusId = priorBus
+                });
+                return;
+            }
+
             var effectiveHwId = !string.IsNullOrWhiteSpace(device.HardwareId) ? device.HardwareId : fav?.HardwareId;
             bool allowVidPid = fav != null ? fav.MatchByHardwareId : device.MatchByHardwareId;
 
@@ -404,6 +436,7 @@ public class ConnectionMonitorService : IConnectionMonitorService, IDisposable
         {
             _disposed = true;
             _isRunning = false;
+            ClearAll();
         }
         try { _monitorTimer.Stop(); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[ConnectionMonitorService.cs] {ex.Message}"); }
         _monitorTimer.Dispose();
@@ -412,6 +445,7 @@ public class ConnectionMonitorService : IConnectionMonitorService, IDisposable
 
 internal class MonitoredDevice
 {
+    internal CancellationTokenSource Retries { get; } = new();
     public string ServerIP { get; set; } = "";
     public string BusId { get; set; } = "";
     public string? HardwareId { get; set; }

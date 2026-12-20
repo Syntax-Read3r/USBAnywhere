@@ -20,7 +20,7 @@ namespace USBAnywhere.Services
     /// <summary>
     /// Service for USBIP operations with input validation, binary integrity checks and robust output parsing.
     /// </summary>
-    public class UsbipService : IUsbipService
+    public partial class UsbipService : IUsbipService
     {
         private readonly ILogger<UsbipService> _logger;
         private readonly IEnvironmentService _envService;
@@ -103,6 +103,7 @@ namespace USBAnywhere.Services
 
         internal (string Host, string Port, bool UsingTls) ResolveAttachEndpoint(string ip, AppConfig? cfg = null)
         {
+            if (ForbidLegacy(ip)) throw new InvalidOperationException("Legacy transport blocked.");
             var effectiveCfg = cfg ?? _configService?.Load();
             var paired = effectiveCfg?.PairedServers?.FirstOrDefault(s =>
                 string.Equals(s.Host, ip, StringComparison.OrdinalIgnoreCase));
@@ -121,6 +122,14 @@ namespace USBAnywhere.Services
 
         public async Task<List<UsbDevice>> ListRemoteDevicesAsync(string ip, CancellationToken ct = default)
         {
+            using var route = CancellationTokenSource.CreateLinkedTokenSource(ct, Secure?.Lifetime ?? default);
+            if (ForbidLegacy(ip))
+            {
+                if (!_changingTrust && Secure?.Phone is { } phone && phone.Host == ip)
+                    return await ListSecureAsync(phone, ct);
+                return [];
+            }
+            ct = route.Token;
             _logger.LogInformation("Escaneando dispositivos remotos en {IP}...", InputValidator.ForLog(ip));
             var devices = new List<UsbDevice>();
 
@@ -247,7 +256,11 @@ namespace USBAnywhere.Services
             return result.Success;
         }
 
-        private async Task<OperationResult> AttachDeviceWithResultAsync(string ip, string busId, string? receiveMode, CancellationToken ct, string? description = null, string? hardwareId = null, string? serial = null, bool attachOnce = true)
+        internal Task<OperationResult> AttachFavoriteAsync(SecureProfile phone, FavoriteDevice favorite, CancellationToken ct) =>
+            AttachDeviceWithResultAsync(phone.Host, favorite.BusId, favorite.ReceiveMode, ct,
+                hardwareId: favorite.HardwareId, serial: favorite.CustomSerial, requiredPhone: phone);
+
+        private async Task<OperationResult> AttachDeviceWithResultAsync(string ip, string busId, string? receiveMode, CancellationToken ct, string? description = null, string? hardwareId = null, string? serial = null, bool attachOnce = true, SecureProfile? requiredPhone = null)
         {
             if (string.IsNullOrWhiteSpace(ip) || string.IsNullOrWhiteSpace(busId))
             {
@@ -265,6 +278,36 @@ namespace USBAnywhere.Services
                 return OperationResult.Fail("Invalid server IP or USB bus ID.");
             }
 
+            if (_changingTrust) return OperationResult.Fail("Pairing in progress.");
+            var phone = Secure?.Phone;
+            if (requiredPhone != null && !ReferenceEquals(phone, requiredPhone))
+                return OperationResult.Fail("Pairing has changed.");
+            using var route = CancellationTokenSource.CreateLinkedTokenSource(ct, Secure?.Lifetime ?? default);
+            try
+            {
+                if (!await _attachGate.WaitAsync(TimeSpan.FromSeconds(20), route.Token))
+                    return OperationResult.Fail("Another attachment is in progress.");
+            }
+            catch (OperationCanceledException)
+            {
+                return OperationResult.Fail("Connection cancelled. Check secure pairing.");
+            }
+            try
+            {
+                if (ForbidLegacy(ip) || phone != null)
+                {
+                    if (_changingTrust || phone == null || phone.Host != ip || !ReferenceEquals(phone, Secure?.Phone))
+                        return OperationResult.Fail("Legacy transport blocked. Check secure pairing.");
+                    return await AttachSecureAsync(phone, busId, receiveMode, serial, route.Token, hardwareId ?? GetCachedHardwareId(ip, busId));
+                }
+                return await AttachLegacyAsync(ip, busId, receiveMode, route.Token, description, hardwareId, serial, attachOnce);
+            }
+            finally { _attachGate.Release(); }
+        }
+
+        private async Task<OperationResult> AttachLegacyAsync(string ip, string busId, string? receiveMode, CancellationToken ct,
+            string? description, string? hardwareId, string? serial, bool attachOnce)
+        {
             _logger.LogInformation("Intentando conectar dispositivo {BusId} desde {IP} (modo: {Mode})...", busId, ip, receiveMode ?? "default");
 
             try
@@ -475,6 +518,12 @@ namespace USBAnywhere.Services
                 return false;
             }
 
+            if (int.TryParse(port, out var securePort) && _imports.TryGetValue(securePort, out var bridge))
+            {
+                bridge.Dispose();
+                return await bridge.Released.Task.WaitAsync(ct);
+            }
+
             _logger.LogInformation("Desconectando dispositivo en puerto {Port}...", port);
 
             try
@@ -594,8 +643,10 @@ namespace USBAnywhere.Services
                 process.OutputDataReceived += (s, e) => { if (e.Data != null) lock (outputBuilder) outputBuilder.AppendLine(e.Data); };
                 process.ErrorDataReceived += (s, e) => { if (e.Data != null) lock (errorBuilder) errorBuilder.AppendLine(e.Data); };
 
-                _logger.LogDebug("Exec: {Exe} {Args}", exePath, string.Join(' ', args));
+                if (Secure?.Phone == null)
+                    _logger.LogDebug("Exec: {Exe} {Args}", exePath, string.Join(' ', args));
 
+                ct.ThrowIfCancellationRequested();
                 if (!process.Start()) return new CommandResult(string.Empty, "Failed to start process", -3);
 
                 process.BeginOutputReadLine();
@@ -604,7 +655,7 @@ namespace USBAnywhere.Services
                 int exitCode = -1;
                 using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
                 {
-                    var waitTask = Task.Run(() => process.WaitForExit(), cts.Token);
+                    var waitTask = process.WaitForExitAsync();
                     if (await Task.WhenAny(waitTask, Task.Delay(timeoutMs, cts.Token)) == waitTask)
                     {
                         exitCode = process.ExitCode;
@@ -816,6 +867,9 @@ namespace USBAnywhere.Services
 
         public Task<OperationResult> SetKernelPersistentDevicesAsync(IReadOnlyList<VhciPersistentDevice> devices)
         {
+            if (devices.Any(d => ForbidLegacy(d.Host) || _imports.Values.Any(b =>
+                d.Host == "127.0.0.1" && d.Service == b.Port.ToString())))
+                return Task.FromResult(OperationResult.Fail("Secure phones cannot use kernel boot attachments."));
             var res = VhciNativeClient.TrySetPersistentDevices(devices);
             if (!res.InterfaceAvailable)
                 return Task.FromResult(OperationResult.Fail("VHCI driver interface not available."));
@@ -839,6 +893,16 @@ namespace USBAnywhere.Services
             int detached = 0;
             try
             {
+                if (Secure?.Phone != null)
+                {
+                    var active = _imports.Values.ToArray();
+                    Secure.CancelOperations();
+                    foreach (var bridge in active) bridge.Dispose();
+                    if (active.Length != 0)
+                        return (await Task.WhenAll(active.Select(b => b.Released.Task)).WaitAsync(ct)).Count(ok => ok);
+                    // A headless CLI process has no in-memory bridge. Continue
+                    // to the existing local driver cleanup, with UNBIND blocked.
+                }
                 _logger.LogInformation("Iniciando desconexión limpia de todos los dispositivos...");
                 // Stop any active background kernel attach loops in usbip2_ude.sys first
                 bool stoppedNatively = AllowNativeVhci && GetUsbipExecutable() != null && VhciNativeClient.TryStopAttachAttempts().InterfaceAvailable;
@@ -847,7 +911,7 @@ namespace USBAnywhere.Services
                     try { await RunCommandAsync(new[] { "attach", "-X" }, 3000, ct); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[UsbipService.cs] {ex.Message}"); }
                 }
 
-                var connected = await GetConnectedDevicesAsync();
+                var connected = await ReadDriverPortsAsync();
                 foreach (var dev in connected)
                 {
                     if (await DetachDeviceAsync(dev.Port.ToString(), ct))
@@ -871,6 +935,12 @@ namespace USBAnywhere.Services
 
         public List<ConnectedDevice> DetachAllConnectedDevicesFastForSuspend()
         {
+            if (Secure?.Phone != null)
+            {
+                Secure.CancelOperations();
+                foreach (var bridge in _imports.Values) bridge.Dispose();
+                return [];
+            }
             var detached = new List<ConnectedDevice>();
             if (!AllowNativeVhci || GetUsbipExecutable() == null)
                 return detached;
@@ -924,7 +994,7 @@ namespace USBAnywhere.Services
         /// FIX: Actually parse 'usbip port' output to detect connected devices.
         /// This enables connection monitoring, auto-reconnect, and disconnect by port.
         /// </summary>
-        public async Task<List<ConnectedDevice>> GetConnectedDevicesAsync()
+        private async Task<List<ConnectedDevice>> ReadSystemPortsAsync()
         {
             var devices = new List<ConnectedDevice>();
 
@@ -959,7 +1029,7 @@ namespace USBAnywhere.Services
 
                 var lines = result.Output.Split('\n', StringSplitOptions.None);
 
-                int currentPort = -1;
+                int currentPort = -1, currentService = 0;
                 string currentServerIP = "";
                 string currentBusId = "";
                 string currentVidPid = "";
@@ -979,7 +1049,7 @@ namespace USBAnywhere.Services
                         {
                             devices.Add(new ConnectedDevice
                             {
-                                Port = currentPort,
+                                Port = currentPort, ServicePort = currentService,
                                 ServerIP = currentServerIP,
                                 BusId = currentBusId,
                                 VendorId = currentVidPid.Contains(':') ? currentVidPid.Split(':')[0] : "",
@@ -989,6 +1059,7 @@ namespace USBAnywhere.Services
                         }
 
                         currentPort = int.Parse(portMatch.Groups[1].Value);
+                        currentService = 0;
                         currentServerIP = "";
                         currentBusId = "";
                         currentVidPid = "";
@@ -1002,11 +1073,12 @@ namespace USBAnywhere.Services
                     }
 
                     // Match modern usbip URI: "-> usbip://198.51.100.162:3240/5-1" or IPv6
-                    var urlMatch = Regex.Match(line, @"usbip://\[?([a-zA-Z0-9\.\-:]+?)\]?(?::\d+)?/([\d\-\.]+)", RegexOptions.IgnoreCase);
+                    var urlMatch = Regex.Match(line, @"usbip://\[?([a-zA-Z0-9\.\-:]+?)\]?(?::(?<service>\d+))?/([\d\-\.]+)", RegexOptions.IgnoreCase);
                     if (urlMatch.Success)
                     {
                         currentServerIP = urlMatch.Groups[1].Value;
                         currentBusId = urlMatch.Groups[2].Value;
+                        int.TryParse(urlMatch.Groups["service"].Value, out currentService);
                         continue;
                     }
 
@@ -1055,7 +1127,7 @@ namespace USBAnywhere.Services
                 {
                     devices.Add(new ConnectedDevice
                     {
-                        Port = currentPort,
+                        Port = currentPort, ServicePort = currentService,
                         ServerIP = currentServerIP,
                         BusId = currentBusId,
                         VendorId = currentVidPid.Contains(':') ? currentVidPid.Split(':')[0] : "",
@@ -1108,6 +1180,7 @@ namespace USBAnywhere.Services
 
         internal string FormatControlCommand(string ip, string command, AppConfig? cfg = null)
         {
+            if (ForbidLegacy(ip)) throw new InvalidOperationException("Legacy transport blocked.");
             var effectiveCfg = cfg ?? _configService?.Load();
             var paired = effectiveCfg?.PairedServers?.FirstOrDefault(s =>
                 string.Equals(s.Host, ip, StringComparison.OrdinalIgnoreCase));
@@ -1127,6 +1200,7 @@ namespace USBAnywhere.Services
                     using var tcp = new System.Net.Sockets.TcpClient();
                     using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     connectCts.CancelAfter(2500);
+                    if (ForbidLegacy(ip)) return (false, false, "Legacy transport blocked.");
                     await tcp.ConnectAsync(ip, 3241, connectCts.Token);
 
                     using var stream = tcp.GetStream();
@@ -1187,6 +1261,7 @@ namespace USBAnywhere.Services
                 using var tcp = new System.Net.Sockets.TcpClient();
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 cts.CancelAfter(2500);
+                if (ForbidLegacy(ip) || ip == "127.0.0.1" && Secure?.DisableDiscovery == true) return;
                 await tcp.ConnectAsync(ip, 3241, cts.Token);
 
                 using var stream = tcp.GetStream();
@@ -1212,6 +1287,7 @@ namespace USBAnywhere.Services
                 using var tcp = new System.Net.Sockets.TcpClient();
                 using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 cts.CancelAfter(1200);
+                if (ForbidLegacy(ip) || ip == "127.0.0.1" && Secure?.DisableDiscovery == true) return;
                 await tcp.ConnectAsync(ip, 3241, cts.Token);
                 using var stream = tcp.GetStream();
                 var msg = Encoding.UTF8.GetBytes(FormatControlCommand(ip, "LIST"));

@@ -16,6 +16,9 @@ namespace USBAnywhere.Services;
 /// </summary>
 public class NetworkScanner : INetworkScanner
 {
+    private readonly IConfigService? _config;
+    public NetworkScanner(IConfigService? config = null) => _config = config;
+
     private const int UsbipPort = 3240;
     private const int ControlPort = 3241;
     private const int FirstTimeoutMs = 500;
@@ -26,6 +29,7 @@ public class NetworkScanner : INetworkScanner
 
     public async Task<List<string>> ScanNetworkAsync(string subnetSpec)
     {
+        if (_config?.AllowDiscovery == false) return [];
         if (!TryParseSubnetSpec(subnetSpec, out _, out var broadcastAddress, out _, out _))
         {
             return new List<string>();
@@ -324,10 +328,11 @@ public class NetworkScanner : INetworkScanner
         return await CheckServerAsync(ip, UsbipPort, RetryTimeoutMs);
     }
 
-    private static async Task<string?> CheckServerAsync(string ip, int port, int timeoutMs)
+    private async Task<string?> CheckServerAsync(string ip, int port, int timeoutMs)
     {
         try
         {
+            if (_config?.AllowDiscovery == false) return null;
             using var client = new TcpClient();
             using var cts = new CancellationTokenSource(timeoutMs);
             await client.ConnectAsync(ip, port, cts.Token);

@@ -117,6 +117,7 @@ public static class CliTargetResolver
             return null;
 
         string targetVidPid = InputValidator.NormalizeVidPid(trimmed);
+        string? match = null;
         foreach (var dev in devices)
         {
             string candidate = !string.IsNullOrWhiteSpace(dev.HardwareId)
@@ -129,11 +130,12 @@ public static class CliTargetResolver
                 string.Equals(candidate, targetVidPid, StringComparison.OrdinalIgnoreCase) &&
                 InputValidator.IsValidBusId(dev.BusId))
             {
-                return dev.BusId;
+                if (match != null) return null;
+                match = dev.BusId;
             }
         }
 
-        return null;
+        return match;
     }
 
     private static async Task<string> ReadSystemArpTableAsync()

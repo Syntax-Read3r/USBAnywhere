@@ -18,6 +18,28 @@ public sealed class PairingClientService
         _config = config;
     }
 
+#if WINDOWS
+    internal async Task ApproveAsync(UsbipService usbip, string host, string serverPin, string pcPin)
+    {
+        if (!SecurePairing.ValidAddress(host)) throw new FormatException("Enter the phone's IPv4 address.");
+        var pin = SecureIdentity.Normalize(serverPin);
+        if (pin == pcPin) throw new FormatException("Enter the phone fingerprint.");
+        using var leaf = SecureIdentity.Open(false);
+        if (!SecureIdentity.Matches(leaf, pcPin, SecureIdentity.ClientRole))
+            throw new System.Security.Authentication.AuthenticationException("Invalid PC certificate.");
+        var old = _config.Secure?.Phone;
+        // Moving a pin to another address preserves favourite consent. A new
+        // identity, even at the old address, needs fresh consent for each device.
+        var id = old?.ServerPin == pin && old.ClientPin == pcPin ? old.Id : Guid.NewGuid();
+        await usbip.ChangeTrustAsync(new(host, pin, pcPin, id));
+        var config = _config.Load();
+        foreach (var fav in config.Favorites.Where(f => f.SecureProfileId == id))
+            fav.ServerIP = host;
+        config.LastServerIP = host;
+        _config.Save(config);
+    }
+#endif
+
     public static (string Host, int UsbipPort, string ServerName, int TlsPort, string Code, string TlsFingerprint)? ParseUa2Token(string? token)
     {
         if (string.IsNullOrWhiteSpace(token)) return null;
@@ -56,6 +78,12 @@ public sealed class PairingClientService
         CancellationToken ct = default)
     {
         var cleanHost = host.Trim();
+#if WINDOWS
+        using var route = CancellationTokenSource.CreateLinkedTokenSource(ct, _config.Secure?.Lifetime ?? default);
+        ct = route.Token;
+        if (_config.Secure?.ForbidLegacy(cleanHost) == true)
+            return (false, null, "Legacy pairing blocked. Use secure pairing.");
+#endif
         var cleanCode = new string((sixDigitCode ?? "").Where(char.IsDigit).ToArray());
         if (!InputValidator.IsValidHost(cleanHost) || cleanCode.Length != 6)
             return (false, null, "Invalid host or 6-digit pairing code.");

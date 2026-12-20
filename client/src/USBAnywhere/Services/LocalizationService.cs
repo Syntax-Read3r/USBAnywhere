@@ -508,6 +508,9 @@ public partial class LocalizationService : ILocalizationService
         };
 
         AddExtraLanguages(_translations);
+#if WINDOWS
+        AddSecurePairingText();
+#endif
     }
 
     /// <summary>

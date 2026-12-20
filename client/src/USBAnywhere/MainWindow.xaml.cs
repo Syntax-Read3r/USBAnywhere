@@ -124,6 +124,8 @@ public partial class MainWindow : Window
 
         InitializeComponent();
 
+        if (_config.Secure is { } trust) trust.Changed += OnSecureStateChanged;
+
         // Subscribe to connection events
         _connectionMonitor.ConnectionLost += OnConnectionLost;
         _connectionMonitor.ConnectionRestored += OnConnectionRestored;
@@ -245,7 +247,7 @@ public partial class MainWindow : Window
         menuProperties.Visibility = vis.ShowProperties ? Visibility.Visible : Visibility.Collapsed;
         menuRename.Visibility = vis.ShowRename ? Visibility.Visible : Visibility.Collapsed;
         menuSetSerial.Visibility = vis.ShowSetSerial ? Visibility.Visible : Visibility.Collapsed;
-        menuToggleKernelPersist.Visibility = vis.ShowToggleKernelPersist ? Visibility.Visible : Visibility.Collapsed;
+        menuToggleKernelPersist.Visibility = vis.ShowToggleKernelPersist && _config.Secure?.Phone == null ? Visibility.Visible : Visibility.Collapsed;
         menuStopAttachRetries.Visibility = vis.ShowStopAttachRetries ? Visibility.Visible : Visibility.Collapsed;
         menuConfigureHubPorts.Visibility = vis.ShowConfigureHubPorts ? Visibility.Visible : Visibility.Collapsed;
         menuExportDiagnostics.Visibility = vis.ShowExportDiagnostics ? Visibility.Visible : Visibility.Collapsed;
@@ -255,6 +257,7 @@ public partial class MainWindow : Window
         sepTools.Visibility = vis.ShowSepTools ? Visibility.Visible : Visibility.Collapsed;
 
         menuAttachAlways.IsChecked = string.Equals(vis.CheckedAttachMode, "always", StringComparison.OrdinalIgnoreCase);
+        menuAttachStream.Visibility = _config.Secure?.Phone == null ? Visibility.Visible : Visibility.Collapsed;
         menuAttachStream.IsChecked = string.Equals(vis.CheckedAttachMode, "only-during-stream", StringComparison.OrdinalIgnoreCase);
         menuAttachManual.IsChecked = string.Equals(vis.CheckedAttachMode, "manual", StringComparison.OrdinalIgnoreCase);
 
@@ -514,7 +517,12 @@ public partial class MainWindow : Window
         _autoScanStarted = true;
         StartVhciDeviceStateListener();
         var config = _config.Load();
-        if (config.AutoScanOnStart)
+        if (_config.Secure?.Phone is { } phone)
+        {
+            txtServerIP.Text = phone.Host;
+            OnSecureStateChanged(_config.Secure.State);
+        }
+        if (config.AutoScanOnStart && _config.AllowDiscovery)
         {
             await AutoScanOnStartup();
         }
@@ -724,7 +732,7 @@ public partial class MainWindow : Window
                 serverNode.Items.Add(deviceNode);
             }
 
-            var latencyMs = await MeasureServerLatencyMsAsync(serverIP);
+            var latencyMs = _config.Secure?.ForbidLegacy(serverIP) == true ? -1 : await MeasureServerLatencyMsAsync(serverIP);
             serverNode.Header = latencyMs >= 0 ? $"🖥️ {serverIP} ({devices.Count})  •  ⚡ {latencyMs:F1} ms" : $"🖥️ {serverIP} ({devices.Count})";
             serverNode.IsExpanded = true;
             nodeHubs.Header = $"{_localization.GetText("node_hubs", _currentLanguage)} ({nodeHubs.Items.Count})";
@@ -868,6 +876,14 @@ public partial class MainWindow : Window
 
         foreach (var fav in favorites)
         {
+            if (fav.SecureProfileId != null)
+            {
+                // The monitor always re-lists over mutual TLS, even on its first attempt.
+                _connectionMonitor.AddDevice(fav.ServerIP, fav.BusId, true, fav.ReceiveMode,
+                    IsDeviceInConnectedNode(fav.ServerIP, fav.BusId), fav.HardwareId, fav.MatchByHardwareId);
+                _connectionMonitor.Start();
+                continue;
+            }
             var rawMode = !string.IsNullOrWhiteSpace(fav.ReceiveMode) ? fav.ReceiveMode : _currentReceiveMode;
             var effectiveMode = UsbipService.ResolveEffectiveReceiveMode(rawMode, fav.Description, fav.HardwareId);
 
@@ -937,6 +953,11 @@ public partial class MainWindow : Window
     private async Task ConnectFavoriteAsync(FavoriteDevice fav)
     {
         var (resolvedIp, resolvedBusId, resolvedChanged) = await _favorites.ResolveFavoriteTargetAsync(fav);
+        if (resolvedBusId.Length == 0)
+        {
+            AddLocalizedLog("Warning", "secure_match");
+            return;
+        }
         if (resolvedChanged)
             LoadFavorites();
 
@@ -1180,10 +1201,47 @@ public partial class MainWindow : Window
         }
     }
 
-    private void BtnPair_Click(object sender, RoutedEventArgs e)
+    private void OnSecureStateChanged(SecureState state)
     {
-        var dlg = new Views.PairServerDialog(_config, txtServerIP.Text, _localization, _currentLanguage) { Owner = this };
-        if (dlg.ShowDialog() == true && !string.IsNullOrWhiteSpace(dlg.PairedHost))
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (_config.Secure?.State != state) return;
+            lblStatus.Text = _localization.GetText("secure_" + state, _currentLanguage);
+            lblStatus.Foreground = (SolidColorBrush)FindResource(state switch
+            {
+                SecureState.Attached or SecureState.Verified => "StatusSuccess",
+                SecureState.Failed or SecureState.TrustFailed => "StatusError",
+                _ => "StatusInfo"
+            });
+            btnPair.ToolTip = lblStatus.Text;
+            btnScan.IsEnabled = _config.AllowDiscovery;
+        });
+    }
+
+    private async void BtnPair_Click(object sender, RoutedEventArgs e)
+    {
+        if (_usbip is not UsbipService usbip || _config.Secure is not { } trust) return;
+        var previous = trust.Phone;
+        var dlg = new Views.PairServerDialog(_config, usbip, txtServerIP.Text, _localization, _currentLanguage) { Owner = this };
+        var saved = dlg.ShowDialog();
+        if (!ReferenceEquals(previous, trust.Phone))
+        {
+            _connectionMonitor.ClearAll();
+            lock (_streamAttachedPorts) _streamAttachedPorts.Clear();
+            _suspendedDevices.Clear();
+            nodeHubs.Items.Clear();
+            nodeConnected.Items.Clear();
+            UpdateConnectedCount();
+            LoadFavorites();
+            txtServerIP.Text = trust.Phone?.Host ?? "";
+            OnSecureStateChanged(trust.State);
+            if (trust.Phone is { } phone)
+            {
+                await ListDevicesOnServer(phone.Host);
+                if (_config.Load().AutoConnectFavorites) await AutoConnectFavorites();
+            }
+        }
+        else if (saved == true && !string.IsNullOrWhiteSpace(dlg.PairedHost))
         {
             txtServerIP.Text = dlg.PairedHost;
             AddLocalizedLog("Success", "log_paired_success", dlg.PairedHost);
@@ -1257,13 +1315,15 @@ public partial class MainWindow : Window
             if (fav != null)
             {
                 fav.AttachMode = mode;
+                if (fav.SecureProfileId != null) fav.AutoConnect = mode != "manual";
                 var cfg = _config.Load();
-                var target = cfg.Favorites.FirstOrDefault(f =>
+                var target = cfg.Favorites.FirstOrDefault(f => f.SecureProfileId == fav.SecureProfileId &&
                     string.Equals(f.ServerIP, fav.ServerIP, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(f.BusId, fav.BusId, StringComparison.OrdinalIgnoreCase));
                 if (target != null)
                 {
                     target.AttachMode = mode;
+                    target.AutoConnect = fav.AutoConnect;
                     _config.Save(cfg);
                 }
                 AddLocalizedLog("Info", "log_attach_mode_updated", fav.Description, mode);
@@ -1272,6 +1332,12 @@ public partial class MainWindow : Window
                     (string.Equals(mode, "only-during-stream", StringComparison.OrdinalIgnoreCase) && !_streamMonitor.IsStreamActive))
                 {
                     _connectionMonitor.RemoveDevice(fav.ServerIP, fav.BusId);
+                }
+                else if (mode == "always" && fav.SecureProfileId != null)
+                {
+                    _connectionMonitor.AddDevice(fav.ServerIP, fav.BusId, true, fav.ReceiveMode,
+                        IsDeviceInConnectedNode(fav.ServerIP, fav.BusId), fav.HardwareId, fav.MatchByHardwareId);
+                    _connectionMonitor.Start();
                 }
                 else if (string.Equals(mode, "only-during-stream", StringComparison.OrdinalIgnoreCase) &&
                          _streamMonitor.IsStreamActive &&
@@ -1304,7 +1370,7 @@ public partial class MainWindow : Window
             {
                 fav.MatchByHardwareId = !fav.MatchByHardwareId;
                 var cfg = _config.Load();
-                var target = cfg.Favorites.FirstOrDefault(f =>
+                var target = cfg.Favorites.FirstOrDefault(f => f.SecureProfileId == fav.SecureProfileId &&
                     string.Equals(f.ServerIP, fav.ServerIP, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(f.BusId, fav.BusId, StringComparison.OrdinalIgnoreCase));
                 if (target != null)
@@ -1334,7 +1400,6 @@ public partial class MainWindow : Window
             config.Theme = _currentTheme;
             config.DefaultReceiveMode = _currentReceiveMode;
             config.LastServerIP = txtServerIP.Text;
-            config.Favorites = _favorites.GetFavorites().ToList();
             _config.Save(config);
             if (config.AutoDetachOnExit)
             {
@@ -1726,6 +1791,11 @@ public partial class MainWindow : Window
                 }
             }
 
+            if (_config.Secure?.Phone != null)
+            {
+                OnSecureStateChanged(_config.Secure.State);
+                return;
+            }
             lblStatus.Text = $"✓ {totalDevices} {_localization.GetText("status_devices_found", _currentLanguage)} on {servers.Count} server(s)";
             lblStatus.Foreground = (SolidColorBrush)FindResource("StatusSuccess");
             AddLocalizedLog("Success", "log_listed_devices", totalDevices, servers.Count);
@@ -2001,6 +2071,7 @@ public partial class MainWindow : Window
         _currentReceiveMode = string.IsNullOrWhiteSpace(config.DefaultReceiveMode) ? "low-latency" : config.DefaultReceiveMode;
         UpdateReceiveModeButton();
 
+        btnScan.IsEnabled = _config.AllowDiscovery;
         if (!string.IsNullOrEmpty(config.LastServerIP))
             txtServerIP.Text = config.LastServerIP;
 
@@ -2021,6 +2092,21 @@ public partial class MainWindow : Window
         try
         {
             var config = _config.Load();
+            if (_config.Secure?.Phone != null)
+            {
+                // Never restore cached loopback addresses. Only the favourite
+                // monitor may open a fresh authenticated session after resume.
+                if (e.Mode == Microsoft.Win32.PowerModes.Suspend)
+                {
+                    _connectionMonitor.Stop();
+                    _usbip.DetachAllConnectedDevicesFastForSuspend();
+                }
+                else if (e.Mode == Microsoft.Win32.PowerModes.Resume)
+                {
+                    _connectionMonitor.Start();
+                }
+                return;
+            }
             if (!config.AutoDetachOnSleep) return;
 
             if (e.Mode == Microsoft.Win32.PowerModes.Suspend)
@@ -2152,6 +2238,7 @@ public partial class MainWindow : Window
                 return;
             }
 
+            if (_config.Secure?.Phone != null) return;
             var targets = StreamingSessionMonitor.FilterFavoritesForStreamTransition(_favorites.GetFavorites(), true);
             await Dispatcher.InvokeAsync(() =>
                 AddLog("Info", $"🎬 Stream started ({provider}): evaluating {targets.Count} only-during-stream favorite(s)."));
@@ -2222,6 +2309,7 @@ public partial class MainWindow : Window
             }
 
             var portSet = new HashSet<int>(ports);
+            if (_config.Secure?.Phone != null) return;
             var streamFavs = StreamingSessionMonitor.FilterFavoritesForStreamTransition(_favorites.GetFavorites(), false);
             if (streamFavs.Count > 0)
             {
@@ -2273,6 +2361,7 @@ public partial class MainWindow : Window
         Microsoft.Win32.SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
         _connectionMonitor.Stop();
         _connectionMonitor.Dispose();
+        if (_config.Secure is { } trust) trust.Changed -= OnSecureStateChanged;
 
         if (_trayIcon != null)
         {
@@ -2290,7 +2379,6 @@ public partial class MainWindow : Window
         config.Theme = _currentTheme;
         config.DefaultReceiveMode = _currentReceiveMode;
         config.LastServerIP = txtServerIP.Text;
-        config.Favorites = _favorites.GetFavorites().ToList();
         _config.Save(config);
 
         base.OnClosed(e);
@@ -2377,11 +2465,14 @@ public partial class MainWindow : Window
             {
                 serverHost = parentHost;
             }
+            bool auto = _config.Secure?.Phone == null || System.Windows.MessageBox.Show(this,
+                _localization.GetText("secure_favorite", _currentLanguage), Title, MessageBoxButton.YesNo,
+                MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
             var result = _favorites.AddFavorite(
                 device.ServerIP,
                 device.BusId,
                 device.Description,
-                true,
+                auto,
                 _currentReceiveMode,
                 device.HardwareId,
                 serverHostname: serverHost,
@@ -2389,6 +2480,12 @@ public partial class MainWindow : Window
                 revision: device.Revision);
             if (result.Success)
             {
+                if (auto && _config.Secure?.Phone != null)
+                {
+                    _connectionMonitor.AddDevice(device.ServerIP, device.BusId, true, _currentReceiveMode,
+                        IsDeviceInConnectedNode(device.ServerIP, device.BusId), device.HardwareId);
+                    _connectionMonitor.Start();
+                }
                 AddLocalizedLog("Success", "log_favorite_added");
                 LoadFavorites();
             }
@@ -2426,6 +2523,7 @@ public partial class MainWindow : Window
                 var result = _favorites.RemoveFavorite(serverIP, busId);
                 if (result.Success)
                 {
+                    if (_config.Secure?.Phone != null) _connectionMonitor.RemoveDevice(serverIP, busId);
                     AddLocalizedLog("Success", "log_favorite_removed");
                     LoadFavorites();
                 }
@@ -2615,7 +2713,8 @@ public partial class MainWindow : Window
                 logsDirectory: _env?.LogsPath,
                 appVersion: appVersion,
                 isPortableMode: _env?.IsPortableMode,
-                extraSummaryLines: extraLines));
+                extraSummaryLines: extraLines,
+                privateSession: !_config.AllowDiscovery));
 
             AddLog("Success", _localization.GetText("ui_diag_exported", _currentLanguage, zipPath));
             lblStatus.Text = System.IO.Path.GetFileName(zipPath);

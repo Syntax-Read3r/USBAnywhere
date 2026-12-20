@@ -28,7 +28,9 @@ public class FavoritesService : IFavoritesService
     public List<FavoriteDevice> GetFavorites()
     {
         var config = _config.Load();
-        return config.Favorites ?? new List<FavoriteDevice>();
+        var profile = _config.Secure?.Phone;
+        return (config.Favorites ?? []).Where(f => f.SecureProfileId == profile?.Id &&
+            (profile != null || !Protected(f.ServerIP))).ToList();
     }
 
     public OperationResult AddFavorite(string serverIP, string busId, string description, bool autoConnect = true, string receiveMode = "zero-copy")
@@ -48,12 +50,17 @@ public class FavoritesService : IFavoritesService
         var config = _config.Load();
         config.Favorites ??= new List<FavoriteDevice>();
 
+        var profile = _config.Secure?.Phone;
+        if ((_config.Secure?.ForbidLegacy(serverIP) == true && profile?.Host != serverIP) ||
+            (profile != null && string.IsNullOrWhiteSpace(hardwareId)))
+            return OperationResult.Fail("Select a shared device from the verified phone.");
+
         // Check if already exists by BusId
-        if (config.Favorites.Any(f => f.ServerIP == serverIP && f.BusId == busId))
+        if (config.Favorites.Any(f => f.SecureProfileId == profile?.Id && f.ServerIP == serverIP && f.BusId == busId))
             return new OperationResult { Success = false, Error = "Already in favorites" };
 
         // Update existing entry in-place if same device (VID:PID + serial) moved to a new BusId
-        if (!string.IsNullOrWhiteSpace(hardwareId) && !string.IsNullOrWhiteSpace(deviceSerial))
+        if (profile == null && !string.IsNullOrWhiteSpace(hardwareId) && !string.IsNullOrWhiteSpace(deviceSerial))
         {
             var sameSerialFav = config.Favorites.FirstOrDefault(f =>
                 string.Equals(f.ServerIP, serverIP, StringComparison.OrdinalIgnoreCase) &&
@@ -84,7 +91,9 @@ public class FavoritesService : IFavoritesService
             ServerIP = serverIP,
             BusId = busId,
             Description = description,
+            SecureProfileId = profile?.Id,
             AutoConnect = autoConnect,
+            AttachMode = autoConnect ? "always" : "manual",
             AddedDate = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
             ReceiveMode = effectiveMode,
             HardwareId = string.IsNullOrWhiteSpace(hardwareId) ? null : hardwareId.Trim().ToLowerInvariant(),
@@ -102,6 +111,34 @@ public class FavoritesService : IFavoritesService
         FavoriteDevice favorite,
         CancellationToken ct = default)
     {
+        var secure = _config.Secure;
+        if (favorite.SecureProfileId != null || secure?.ForbidLegacy(favorite.ServerIP) == true)
+        {
+            if (secure?.Phone is not { } phone || !secure.Owns(favorite) || secure.State == SecureState.TrustFailed)
+                return ("", "", false);
+            // USB/IP DEVLIST has no physical serial. Do not break ties with
+            // description, list order or a reused bus number.
+            var shared = await _usbip.ListRemoteDevicesAsync(phone.Host, ct);
+            var matches = shared.Where(d => !string.IsNullOrEmpty(favorite.HardwareId) &&
+                d.HardwareId.Equals(favorite.HardwareId, StringComparison.OrdinalIgnoreCase) &&
+                (string.IsNullOrEmpty(favorite.Revision) || d.Revision == favorite.Revision)).ToList();
+            if (matches.Count != 1 || (!favorite.MatchByHardwareId && matches[0].BusId != favorite.BusId) ||
+                !ReferenceEquals(secure.Phone, phone))
+                return ("", "", false);
+            var bus = matches[0].BusId;
+            bool moved = phone.Host != favorite.ServerIP || bus != favorite.BusId;
+            if (moved)
+            {
+                var cfg = _config.Load();
+                var entry = cfg.Favorites.FirstOrDefault(f => f.SecureProfileId == phone.Id && f.BusId == favorite.BusId &&
+                    f.HardwareId == favorite.HardwareId);
+                if (entry == null) return ("", "", false);
+                entry.ServerIP = favorite.ServerIP = phone.Host;
+                entry.BusId = favorite.BusId = bus;
+                _config.Save(cfg);
+            }
+            return (phone.Host, bus, moved);
+        }
         string targetIp = favorite.ServerIP;
         string targetBusId = favorite.BusId;
         bool changed = false;
@@ -259,7 +296,8 @@ public class FavoritesService : IFavoritesService
         var config = _config.Load();
         config.Favorites ??= new List<FavoriteDevice>();
 
-        var toRemove = config.Favorites.FirstOrDefault(f => f.ServerIP == serverIP && f.BusId == busId);
+        var toRemove = config.Favorites.FirstOrDefault(f => f.SecureProfileId == _config.Secure?.Phone?.Id &&
+            f.ServerIP == serverIP && f.BusId == busId);
         if (toRemove != null)
         {
             config.Favorites.Remove(toRemove);
@@ -273,7 +311,30 @@ public class FavoritesService : IFavoritesService
     public bool IsFavorite(string serverIP, string busId)
     {
         var favorites = GetFavorites();
-        return favorites.Any(f => f.ServerIP == serverIP && f.BusId == busId);
+        return favorites.Any(f => f.SecureProfileId == _config.Secure?.Phone?.Id && f.ServerIP == serverIP && f.BusId == busId);
+    }
+
+    internal bool Protected(string host) => _config.Secure?.ForbidLegacy(host) == true;
+
+    internal bool CanReconnect(FavoriteDevice favorite, bool sessionActive)
+    {
+        var config = _config.Load();
+        return _config.Secure?.Owns(favorite) == true && _config.Secure.State != SecureState.TrustFailed &&
+            config.AutoConnectFavorites && favorite.AutoConnect && favorite.AttachMode == "always" &&
+            SessionIsolationService.EvaluateAutoConnect(sessionActive, config.EnforceSessionIsolation);
+    }
+
+    internal async Task<OperationResult> ReconnectSecureAsync(FavoriteDevice favorite, bool sessionActive, CancellationToken ct)
+    {
+        if (!CanReconnect(favorite, sessionActive) || _usbip is not UsbipService service)
+            return OperationResult.Fail("Auto-connect disabled.");
+        var phone = _config.Secure!.Phone!;
+        var (_, bus, _) = await ResolveFavoriteTargetAsync(favorite, ct);
+        if (bus.Length == 0 || !ReferenceEquals(phone, _config.Secure.Phone) ||
+            !GetFavorites().Any(f => f.SecureProfileId == phone.Id && f.BusId == bus && f.HardwareId == favorite.HardwareId &&
+                CanReconnect(f, sessionActive)))
+            return OperationResult.Fail("No unique approved device.");
+        return await service.AttachFavoriteAsync(phone, favorite, ct);
     }
 
     public async Task<List<FavoriteConnectResult>> ConnectFavoritesAsync()
@@ -285,6 +346,12 @@ public class FavoritesService : IFavoritesService
 
         foreach (var fav in favorites)
         {
+            if (fav.SecureProfileId != null || Protected(fav.ServerIP))
+            {
+                var op = await ReconnectSecureAsync(fav, SessionIsolationService.GetCurrentSessionInfo().IsCurrentSessionActive, default);
+                results.Add(new FavoriteConnectResult { Device = fav.Description, Success = op.Success, Error = op.Error });
+                continue;
+            }
             var requested = string.IsNullOrWhiteSpace(fav.ReceiveMode) ? "zero-copy" : fav.ReceiveMode;
             var mode = UsbipService.ResolveEffectiveReceiveMode(requested, fav.Description, null);
             var (resolvedIp, resolvedBusId, _) = await ResolveFavoriteTargetAsync(fav);

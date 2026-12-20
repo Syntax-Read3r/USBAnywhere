@@ -69,6 +69,9 @@ public class UsbDevice
 /// </summary>
 public class ConnectedDevice
 {
+#if WINDOWS
+    public int ServicePort { get; set; }
+#endif
     public int Port { get; set; }
     public string BusId { get; set; } = string.Empty;
     public string ServerIP { get; set; } = string.Empty;

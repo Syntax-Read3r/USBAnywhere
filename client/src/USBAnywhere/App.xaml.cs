@@ -342,7 +342,14 @@ public partial class App : System.Windows.Application
 
             if (!string.IsNullOrWhiteSpace(pairHost) && !string.IsNullOrWhiteSpace(pairCode))
             {
-                var pairSvc = new PairingClientService(sp.GetRequiredService<IConfigService>());
+                var config = sp.GetRequiredService<IConfigService>();
+                if (config.Secure?.ForbidLegacy(pairHost) == true)
+                {
+                    Console.Error.WriteLine("Legacy --pair blocked. Approve both fingerprints in the Pair dialog.");
+                    Environment.ExitCode = 1;
+                    return true;
+                }
+                var pairSvc = new PairingClientService(config);
                 var (ok, entry, msg) = await pairSvc.PairWithServerAsync(pairHost, pairCode);
                 Console.WriteLine(ok ? $"Paired with {entry?.ServerName} ({entry?.Host})" : $"Pairing failed: {msg}");
             }
@@ -373,7 +380,8 @@ public partial class App : System.Windows.Application
                     logsDirectory: env.LogsPath,
                     appVersion: ver,
                     isPortableMode: env.IsPortableMode,
-                    extraSummaryLines: extraLines);
+                    extraSummaryLines: extraLines,
+                    privateSession: !sp.GetRequiredService<IConfigService>().AllowDiscovery);
                 Console.WriteLine(jsonOut
                     ? System.Text.Json.JsonSerializer.Serialize(new { zipPath })
                     : zipPath);
@@ -494,6 +502,7 @@ public partial class App : System.Windows.Application
     {
         try { if (_ownsMutex) _mutex?.ReleaseMutex(); } catch { }
         _mutex?.Dispose();
+        (ServiceProvider as IDisposable)?.Dispose();
         base.OnExit(e);
     }
 }

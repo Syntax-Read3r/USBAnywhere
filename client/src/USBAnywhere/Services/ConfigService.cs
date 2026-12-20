@@ -12,6 +12,9 @@ namespace USBAnywhere.Services;
 /// </summary>
 public class ConfigService : IConfigService
 {
+    private readonly Lazy<SecurePairing> _secure;
+    SecurePairing IConfigService.Secure => _secure.Value;
+    bool IConfigService.AllowDiscovery => !_secure.Value.DisableDiscovery;
     private readonly IEnvironmentService _env;
     private readonly ILoggerService _logger;
     private readonly string _configPath;
@@ -22,6 +25,7 @@ public class ConfigService : IConfigService
         _env = env;
         _logger = logger;
         _configPath = _env.GetConfigFilePath();
+        _secure = new(() => new SecurePairing(Load().Favorites?.Any(f => f.SecureProfileId != null) == true));
     }
     
     public AppConfig Load()

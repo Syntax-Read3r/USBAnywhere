@@ -49,6 +49,9 @@ public class PairedServerEntry
 /// </summary>
 public class FavoriteDevice
 {
+#if WINDOWS
+    public Guid? SecureProfileId { get; set; }
+#endif
     public string ServerIP { get; set; } = string.Empty;
     public string BusId { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;

@@ -36,7 +36,8 @@ public static class KernelDiagnosticsService
         string? logsDirectory = null,
         string? appVersion = null,
         bool? isPortableMode = null,
-        IEnumerable<string>? extraSummaryLines = null)
+        IEnumerable<string>? extraSummaryLines = null,
+        bool privateSession = false)
     {
         string targetZip = string.IsNullOrWhiteSpace(outputZipPath)
             ? GetDefaultDiagnosticZipPath()
@@ -69,7 +70,16 @@ public static class KernelDiagnosticsService
             sb.AppendLine($"Version: {resolvedVersion}");
             sb.AppendLine($"Mode: {modeLabel}");
             sb.AppendLine($"OS: {Environment.OSVersion} ({(Environment.Is64BitOperatingSystem ? "64-bit" : "32-bit")})");
-            sb.AppendLine($"Logs Directory: {resolvedLogsDir}");
+            // Secure profiles do not export addresses, device identifiers, raw
+            // activity logs or user directories into the diagnostics archive.
+            if (privateSession)
+            {
+                recentUiLogs = null;
+                connectedDevices = null;
+                persistentDevices = null;
+                driverStatusText = null;
+            }
+            else sb.AppendLine($"Logs Directory: {resolvedLogsDir}");
             sb.AppendLine($"Driver Status: {driverStatusText ?? "unknown"}");
 
             var hub = KernelConfigService.GetVirtualHubPortSettings();
@@ -104,7 +114,7 @@ public static class KernelDiagnosticsService
 
             var includedLogs = new List<string>();
             var copyWarnings = new List<string>();
-            if (Directory.Exists(resolvedLogsDir))
+            if (!privateSession && Directory.Exists(resolvedLogsDir))
             {
                 foreach (string logFile in Directory.GetFiles(resolvedLogsDir, "*.log").OrderByDescending(File.GetLastWriteTimeUtc).Take(3))
                 {
