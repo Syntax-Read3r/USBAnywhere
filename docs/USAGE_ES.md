@@ -204,9 +204,22 @@ Al cerrar la aplicación, apagar el PC (`AutoDetachOnExit: true`) o desinstalar 
 - **Capacidad de Puertos del Hub Virtual**: Configura el número de puertos USB 2.0 y USB 3.0 del hub virtual (`30` / `30` por defecto).
 - **Paquete de Diagnóstico en 1 Clic (`v3.6.6`)**: Pulsa **`🩺 Exportar log`** en la cabecera del panel de Log (o ejecuta `USBAnywhere.exe --export-diagnostics`) para guardar un `.zip` con el estado del driver, puertos VHCI importados, configuración del hub y los `.log` detallados (modo portable e instalado), abrirlo en el Explorador y abrir GitHub Issues opcionalmente. En Linux/macOS ejecuta `usbanywhere-ctl export-logs`.
 
-## 🔐 Emparejamiento, TLS 1.3 Pinning, Handoff de Streaming y Automatización (`v3.6.0`)
+## Emparejamiento seguro
 
-- **Emparejamiento 6 Dígitos / `UA2:` y Túnel TLS 1.3 (`TCP 3243`)**: Pulsa **🔐 Emparejar** (o ejecuta `USBAnywhere.exe --pair <host> <código>`) para vincular servidores Windows, macOS, Linux o Android mediante códigos de 6 dígitos o tokens QR `UA2:`. Una vez emparejado, `UsbipService` abre automáticamente un puente loopback TLS 1.2/1.3 con pinning SHA-256 sobre `TCP 3243`.
+Se necesitan las versiones compatibles con [Secure Pairing v1](secure-pairing.md) para Windows 11 x64 y Android 10 o posterior con OTG y TLS 1.3. Usa el controlador firmado habitual y la misma wifi. Cierra las sesiones USB/IP y quita las conexiones de arranque del kernel antes de empezar.
+
+1. Activa **Solo seguro** en los ajustes de Android. En Windows pulsa **Emparejar** e introduce la dirección IPv4 del teléfono.
+2. Introduce la huella SHA-256 del PC en Android. Compara los 64 dígitos en ambas pantallas y aprueba el PC. Haz lo mismo con la huella del teléfono en Windows y pulsa **Aprobar teléfono**.
+3. Conecta la llave al teléfono. En **Servidor** concede el permiso USB, selecciona solo la llave e inicia el uso compartido. Actualiza la lista en Windows. **Emparejado** indica una autorización guardada. **Verificado** confirma la lista autenticada. **Conectado** indica una sesión activa con TLS 1.3 mutuo por TCP 3243.
+4. Pulsa **Añadir a Favoritos** y acepta la reconexión si la deseas. Mantén abiertas ambas aplicaciones. Tras reconectar la llave, Android puede volver a pedir permiso. Si hay varios dispositivos coincidentes, comparte solo el deseado. Si se solicita un toque, toca la llave física. No cambies su PIN ni la configuración de SSH.
+
+La confianza se concede a los dos equipos. El tramo local entre el controlador y la aplicación viaja sin cifrar por loopback y otro proceso local podría interferir. Si cambia la IP, vuelve a emparejar y comprueba las huellas. Si falla la conexión, revisa la wifi, el puerto, los permisos y los relojes. Si falla la confianza, se detienen los reintentos. Comprueba de nuevo ambas huellas. Si falta una clave o ha caducado, sustitúyela y aprueba de nuevo ambos extremos.
+
+Para detener el acceso, deja de compartir en Android, revoca el PC y pulsa **Olvidar teléfono** en Windows. Antes de volver a una versión anterior elimina los favoritos seguros, revoca ambos permisos y desenchufa la llave. Las versiones anteriores no aplican estas protecciones. Windows reserva las direcciones protegidas y mantiene desactivada la detección automática. Para otro servidor utiliza una IP distinta y el modo clásico explícito.
+
+## Servidores clásicos y automatización
+
+- **Servidor clásico** acepta seis dígitos, `UA2:` o `USBAnywhere.exe --pair <host> <código>`. El emparejamiento, el listado y el control viajan sin cifrar. TLS 1.2 o 1.3 con huella del servidor solo protege la conexión y la transferencia USB. Sin huella, los datos USB tampoco se cifran.
 - **Handoff Multi-Proveedor (`only-during-stream`)**: Detecta **Sunshine, Apollo, Vibeshine, Vibepollo, Parsec y Steam Remote Play** y conecta/desconecta automáticamente los favoritos configurados con `only-during-stream`.
 - **Aislamiento Multi-Sesión WTS**: Garantiza que cada puerto conectado pertenezca a la sesión activa de Windows y evita reconexiones automáticas en sesiones bloqueadas o desconectadas.
 - **API REST Local (`127.0.0.1:13241`), Servidor MCP y CLI JSON Headless**: Activa la API local en la barra inferior (`📋 Token` copia el token Bearer), usa `usbanywhere-mcp.py` (6 herramientas), ejecuta `USBAnywhere.exe --status --json` / `--doctor --json` sin UAC o consulta [HOME_ASSISTANT.md](HOME_ASSISTANT.md).

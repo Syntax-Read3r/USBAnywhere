@@ -1,5 +1,14 @@
 # CHANGELOG - USBAnywhere
 
+## [Unreleased]
+
+### Added
+- **[Secure Pairing v1](docs/secure-pairing.md)** for the Windows WPF client and compatible Android hosts. Both users approve SHA-256 certificate fingerprints. Device listing, import and USB transfers use mutual TLS 1.3 on TCP 3243.
+- Opt-in favourite reconnection after an approved replug, a one-use loopback bridge for the signed driver, and hardware-free regression and paired JVM checks.
+
+### Changed
+- The pairing dialog separates legacy codes and optional server-only attach encryption from secure phone profiles. Secure profiles block discovery, plaintext control, direct driver retries and kernel boot attachment.
+
 ## [3.7.0] - 2026-12-16
 
 ### Added & Fixed

@@ -214,9 +214,10 @@ When closing the application, shutting down Windows (`AutoDetachOnExit: true`), 
 - **Virtual Hub Port Count**: Adjust the virtual USB 2.0 and USB 3.0 port capacity (`30` / `30` by default) from the status bar / kernel configuration dialog.
 - **One-Click Diagnostics Bundle (`v3.6.6`)**: Click **`🩺 Export Log`** in the Activity Log header (or run `USBAnywhere.exe --export-diagnostics`) to save a `.zip` bundle containing driver status, imported VHCI ports, Virtual Hub configuration, UI activity, and both portable/installed `.log` files, reveal it in File Explorer, and optionally open GitHub Issues. On Linux/macOS, run `usbanywhere-ctl export-logs`.
 
-## 🔐 Pairing, Pinned TLS 1.3, Streaming Handoff & Automation (`v3.6.0`)
+## 🔐 Secure Pairing, legacy servers and automation
 
-- **6-Digit / `UA2:` Zero-Config Pairing & Pinned TLS 1.3 (`TCP 3243`)**: Click **🔐 Pair** (or run `USBAnywhere.exe --pair <host> <code>`) to pair with Windows, macOS, Linux, or Android hosts using single-use 6-digit codes or `UA2:` QR tokens. Once paired, `UsbipService` automatically establishes a certificate-pinned TLS 1.2/1.3 loopback bridge over `TCP 3243`.
+- **[Secure Pairing v1](secure-pairing.md)** requires compatible Windows 11 and Android builds. Open **Pair** to verify both fingerprints, then share a device locally on Android. Only this mode requires mutual TLS 1.3 for both the device list and USB transfers. Choose automatic reconnection when adding an approved device to favourites.
+- **Legacy server** uses a six-digit code, `UA2:` or `USBAnywhere.exe --pair <host> <code>`. Pairing, listing and control are plaintext. Optional server pinning protects only attach and transfers with TLS 1.2 or 1.3. Without it, USB data is plaintext too.
 - **Multi-Provider Streaming Handoff (`only-during-stream`)**: Detects **Sunshine, Apollo, Vibeshine, Vibepollo, Parsec, and Steam Remote Play** and automatically attaches/detaches favorites configured with `only-during-stream`.
 - **Windows Multi-Session Isolation**: Enforces WTS session ownership for attached ports and suppresses background auto-connects when your Windows session is locked or disconnected.
 - **Local HTTP REST API (`127.0.0.1:13241`), 6-Tool MCP Server & Headless JSON CLI**: Enable the local API from the bottom status bar (`📋 Token` copies the Bearer token), run `usbanywhere-mcp.py` for AI/MCP clients, query `USBAnywhere.exe --status --json` / `--doctor --json` without UAC prompts, or integrate with Home Assistant via [HOME_ASSISTANT.md](HOME_ASSISTANT.md).

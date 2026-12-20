@@ -37,8 +37,9 @@
 - **Servidor macOS**: Diseñado mediante **Userspace IOKit** (`IOKit.framework`). Opera sin extensiones de kernel (`.kext`) y preserva la integridad total de **SIP (System Integrity Protection)** en Apple Silicon. El demonio se ejecuta con privilegios controlados mediante `launchd`.
 - **Servidor Linux**: Se ejecuta bajo servicios systemd dedicados (`usbipd.service` + `usbanywhere-autounbind.service`) y restringe la exportación de periféricos mediante reglas udev específicas.
 
-### 6. Endurecimiento del Plano de Control (`TCP 3241`), TLS 1.3 (`TCP 3243`) y Puertas CI
-- **Emparejamiento 6 Dígitos / `UA2:` y TLS 1.3 con Pinning SHA-256 (`v3.6.4`)**: `PairingClientService` y `TlsTunnelBridge` validan la huella del certificado en tiempo constante; en Linux `PAIR_CREATE` sobre `TCP 3241` está restringido a loopback salvo que exista `control_token`.
+### 6. Transporte, control y CI
+- **[Emparejamiento seguro v1](docs/USAGE_ES.md#emparejamiento-seguro)** usa aprobación recíproca de huellas SHA-256 y TLS 1.3 mutuo por TCP 3243 entre Windows y Android. Confía solo en equipos conocidos. Otro proceso local podría interferir con el enlace sin cifrar al controlador.
+- **Modo clásico de seis dígitos o `UA2:`** usa emparejamiento, control y listado sin cifrar. TLS 1.2 o 1.3 con huella del servidor solo protege la conexión y las transferencias USB. En Linux `PAIR_CREATE` en TCP 3241 está restringido a loopback salvo que exista `control_token`.
 - **API REST Local (`127.0.0.1:13241`) con Token Bearer y Aislamiento WTS (`v3.6.4`)**: API HTTP acotada a loopback con autenticación Bearer y límites de concurrencia; el aislamiento WTS impide adjuntar dispositivos desde sesiones de Windows inactivas.
 - **Lista Blanca de IPs y Token HMAC Opcional (`v3.5.0+`)**: `usbanywhere-ctl` soporta filtrado `allowed_ips` y verificación `control_token` por HMAC en tiempo constante (`policy allow-ip|deny-ip|set-token|clear-token`) para comandos sobre TCP `3241`.
 - **Auditoría Automatizada en CI**: Cada commit pasa por **CodeQL SAST**, **Gitleaks**, **OpenSSF Scorecard** y firma Authenticode con **SignPath Foundation**.

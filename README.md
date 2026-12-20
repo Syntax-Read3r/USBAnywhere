@@ -46,6 +46,12 @@ Transform any Linux device (or Windows PC) into a high-performance Virtual USB H
 
 ---
 
+## 🔐 Secure Pairing v1 for Windows and Android (unreleased)
+
+Use an Android phone as a USB host on ordinary Wi-Fi. In the matching Android build, enable **Secure only**. In Windows 11, open **Pair**, enter the phone address and verify both full fingerprints on the trusted screens. Share only the intended USB device. Device listing and transfers use mutual TLS 1.3 on TCP 3243. Opt into automatic reconnection per favourite. A security key still needs physical touch when requested.
+
+[Setup, trust boundaries, recovery and verification](docs/secure-pairing.md)
+
 ## 📦 Which Repository Do I Need?
 
 | Repository | Role | Where to Install |
@@ -167,7 +173,7 @@ Connect your diode laser (GRBL/Ruida) and overhead alignment camera simultaneous
 - 🏷️ **Window Title Version**: Displays the current app version dynamically in the Windows Client title bar.
 
 ## 🆕 What's New in v3.6.0
-- 🔐 **Zero-Config 6-Digit / `UA2:` Pairing & Pinned TLS 1.3 Tunneling** - One-click pairing (`PairServerDialog` GUI + `--pair` CLI) and automatic SHA-256 certificate-pinned loopback TLS bridging in `UsbipService`.
+- 🔐 **Legacy six-digit / `UA2:` pairing** uses plaintext control and listing. Optional server-pinned TLS 1.2 or 1.3 covers only attach and USB transfers.
 - 🎬 **Multi-Provider Streaming Handoff** - Automatic detection and per-device `only-during-stream` attach/detach for **Sunshine, Apollo, Vibeshine, Vibepollo, Parsec, and Steam Remote Play**.
 - 🧩 **Windows Multi-Session Isolation, Local REST API & MCP Server** - WTS session port ownership (`SessionIsolationService`), loopback HTTP control API (`127.0.0.1:13241`), 6-tool stdio MCP (`usbanywhere-mcp.py`), headless `--status` / `--doctor` CLI, and [Home Assistant guide](docs/HOME_ASSISTANT.md).
 - 🔍 **Smart Favorites `[Rev:XXXX]` & Driver `0.9.8.2` Dual-ABI** - Hardware revision disambiguation for dual identical dongles, Linux auto-disable USB autosuspend, pre-bind `--reset`, systemd `usbipd` drop-ins, and 8-frame HiDPI icons.

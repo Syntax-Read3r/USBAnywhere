@@ -46,6 +46,12 @@ Transforma cualquier dispositivo Linux (o PC Windows) en un Hub USB Virtual de a
 
 ---
 
+## 🔐 Emparejamiento seguro v1 para Windows y Android (en desarrollo)
+
+Usa el teléfono como servidor USB en la misma red wifi. En la versión compatible de Android activa **Solo seguro**. En Windows 11 abre **Emparejar**, introduce la dirección del teléfono y comprueba ambas huellas completas en las pantallas de confianza. Comparte solo el dispositivo deseado. La lista y las transferencias usan TLS 1.3 mutuo por TCP 3243. Puedes activar la reconexión por favorito. Si se solicita un toque, debes tocar la llave física.
+
+[Configuración y recuperación](docs/USAGE_ES.md#emparejamiento-seguro) · [Protocolo y pruebas](docs/secure-pairing.md)
+
 ## 📦 ¿Qué repositorio necesito?
 
 | Repositorio | Rol | Dónde se instala |
@@ -159,7 +165,7 @@ Conecta tu grabadora láser diodo (GRBL/Ruida) y tu cámara cenital simultáneam
 - 🏷️ **Versión en Barra de Título**: Muestra dinámicamente la versión actual en el título del Cliente Windows.
 
 ## 🆕 Novedades en v3.6.0
-- 🔐 **Emparejamiento 6 dígitos / `UA2:` y Túnel TLS 1.3 con Certificate Pinning** - Emparejamiento en 1 clic (`PairServerDialog` + `--pair` CLI) y puente TLS automático por `SHA-256` en `UsbipService`.
+- 🔐 **Emparejamiento clásico de seis dígitos / `UA2:`** usa control y listado sin cifrar. El túnel opcional TLS 1.2 o 1.3 con huella del servidor protege solo la conexión del dispositivo y las transferencias USB.
 - 🎬 **Streaming Handoff Multi-Proveedor y Modos por Dispositivo** - Detección automática y adjunto `only-during-stream` para **Sunshine, Apollo, Vibeshine, Vibepollo, Parsec y Steam Remote Play**.
 - 🧩 **Aislamiento Multi-Sesión, API REST Local y Servidor MCP** - Aislamiento WTS (`SessionIsolationService`), API HTTP loopback (`127.0.0.1:13241`), servidor MCP stdio de 6 herramientas (`usbanywhere-mcp.py`) y guía de [Home Assistant](docs/HOME_ASSISTANT.md).
 - 🔍 **Smart Favorites `[Rev:XXXX]` y Dual-ABI Driver `0.9.8.2`** - Desambiguación de dongles idénticos por revisión, desactivación automática de USB autosuspend en Linux, `--reset` pre-bind, drop-in systemd y nuevos iconos multi-resolución.
