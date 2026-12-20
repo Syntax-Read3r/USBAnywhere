@@ -60,6 +60,9 @@ inno*.zip
 
 # Local helper tools
 tools/
+!/tools/
+/tools/*
+!/tools/Test-SecurePairing.ps1
 
 # Secrets & Private Certificates
 .env
