@@ -66,7 +66,7 @@ try {
         [IO.File]::Copy($source, $target)
     }
     Assert-ReviewedSource (Join-Path $snapshot $helper) '1353E7501056971DA996F88C3DD7926DB2436C41AD5901CA33AAF84CD62CB03C'
-    Assert-ReviewedSource (Join-Path $snapshot $fixture) '279073678D945AD56DCC625D2BE226A7E2ADBC33EFBD650B1DE4D9984C218DFD'
+    Assert-ReviewedSource (Join-Path $snapshot $fixture) 'A50387F1EE9028924E03DEA21FD498FDFE6A9397E2941B50638248A382F6D6B4'
     $pc = Start-TestProcess 'dotnet.exe' @('test', 'client/tests/USBAnywhere.Tests', '-c', 'Release',
         '--filter', 'FullyQualifiedName=USBAnywhere.Tests.SecurePairingInterop.VerifyPeer') (Split-Path -Parent $PSScriptRoot) $true
     while (!(Test-Path -LiteralPath (Join-Path $work 'client.sha256'))) {
@@ -82,7 +82,7 @@ try {
     if ($pc.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $work 'verified'))) { throw 'Paired check failed.' }
     [IO.File]::WriteAllText((Join-Path $work 'stop'), '')
     if (!$android.WaitForExit(30000) -or $android.ExitCode -ne 0) { throw 'Android peer did not exit cleanly.' }
-    Write-Output 'PASS: mutual TLS 1.3, DEVLIST, IMPORT, rejected unapproved PC and incorrect server pin.'
+    Write-Output 'PASS: mutual TLS 1.3, DEVLIST, IMPORT, GET_CONFIGURATION RET_SUBMIT, lease release, rejected unapproved PC and incorrect server pin.'
 } finally {
     try { [IO.File]::WriteAllText((Join-Path $work 'stop'), '') }
     finally {

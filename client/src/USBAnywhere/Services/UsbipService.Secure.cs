@@ -48,7 +48,7 @@ public partial class UsbipService : IDisposable
                 await Task.WhenAll(active.Select(b => b.Released.Task)).WaitAsync(TimeSpan.FromSeconds(15));
                 foreach (var bridge in _tlsBridges.Values) bridge.Dispose();
                 _tlsBridges.Clear();
-                _knownDeviceHardwareIds.Clear();
+                _knownDevices.Clear();
                 _portBindings.Clear();
                 if (next == null) return;
                 if (DriverAdapter == null)
@@ -90,7 +90,7 @@ public partial class UsbipService : IDisposable
             deadline.Token.ThrowIfCancellationRequested();
             if (!ReferenceEquals(trust.Phone, phone)) return [];
             foreach (var device in devices)
-                _knownDeviceHardwareIds[BuildDeviceKey(phone.Host, device.BusId)] = device.HardwareId;
+                _knownDevices[BuildDeviceKey(phone.Host, device.BusId)] = (device.HardwareId, device.Revision);
             trust.Report(phone, _imports.IsEmpty ? SecureState.Verified : SecureState.Attached);
             return devices;
         }
@@ -110,25 +110,28 @@ public partial class UsbipService : IDisposable
     }
 
     private async Task<OperationResult> AttachSecureAsync(SecureProfile phone, string bus, string? mode, string? serial,
-        CancellationToken ct, string? expectedHardwareId)
+        CancellationToken ct, string? expectedHardwareId, string? expectedRevision)
     {
         var trust = Secure!;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, trust.Lifetime);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         var token = deadline.Token;
         TlsTunnelBridge.ImportBridge? bridge = null;
+        Task<int>? driver = null;
         try
         {
             if (_imports.Values.Any(b => b.Phone.Id == phone.Id && b.Bus == bus))
                 return OperationResult.Fail("Already attached.");
             // TLS 1.3 can deliver a client-certificate rejection on first read.
             // A direct CLI attach must get a verified inventory before starting VHCI.
-            if (expectedHardwareId == null)
+            if (expectedHardwareId == null || expectedRevision == null)
             {
                 var listed = await ListSecureAsync(phone, token);
-                expectedHardwareId = listed.SingleOrDefault(d => d.BusId == bus)?.HardwareId;
-                if (expectedHardwareId == null)
+                var device = listed.SingleOrDefault(d => d.BusId == bus);
+                if (device == null)
                     return OperationResult.Fail("No verified shared device at this bus ID.");
+                expectedHardwareId = device.HardwareId;
+                expectedRevision = device.Revision;
             }
             trust.Report(phone, SecureState.Connecting);
             using var leaf = trust.OpenIdentity(phone);
@@ -136,7 +139,7 @@ public partial class UsbipService : IDisposable
             try
             {
                 token.ThrowIfCancellationRequested();
-                bridge = new(phone, bus, expectedHardwareId, tls, trust.Lifetime);
+                bridge = new(phone, bus, expectedHardwareId, expectedRevision, tls, trust.Lifetime);
             }
             catch
             {
@@ -144,16 +147,22 @@ public partial class UsbipService : IDisposable
                 throw;
             }
 
-            var driver = AttachLoopbackAsync(bridge.Port.ToString(), bus, ResolveEffectiveReceiveMode(mode), serial, token);
+            driver = AttachLoopbackAsync(bridge.Port.ToString(), bus, ResolveEffectiveReceiveMode(mode), serial, token);
             if (await Task.WhenAny(driver, bridge.Imported) == bridge.Imported)
                 await bridge.Imported;
             bridge.DriverPort = await driver.WaitAsync(token);
             if (bridge.DriverPort <= 0) throw new IOException("Driver rejected attach.");
             await bridge.Imported.WaitAsync(token);
             var ports = await ReadDriverPortsAsync();
+            if (ports.Count(d => MatchesEndpoint(d, bridge)) != 1)
+            {
+                // Never reclaim a rejected port based on a later snapshot. Its owner may change.
+                driver = null;
+                throw new IOException("Driver endpoint could not be verified.");
+            }
             token.ThrowIfCancellationRequested();
             if (bridge.Completion.IsCompleted || !ReferenceEquals(trust.Phone, phone) ||
-                ports.Count(d => MatchesEndpoint(d, bridge)) != 1 || !_imports.TryAdd(bridge.DriverPort, bridge))
+                !_imports.TryAdd(bridge.DriverPort, bridge))
                 throw new IOException("Driver endpoint could not be verified.");
 
             trust.Report(phone, SecureState.Attached);
@@ -165,6 +174,10 @@ public partial class UsbipService : IDisposable
         {
             deadline.Cancel();
             bridge?.Dispose();
+            // An in-flight native attach can finish after cancellation. Close the tunnel
+            // immediately and observe the eventual port without blocking revocation.
+            if (bridge != null && driver != null)
+                _ = ObserveDisconnectAsync(bridge, driver);
             ReportSecureFailure(phone, ex);
             return OperationResult.Fail(trust.State == SecureState.TrustFailed
                 ? "Mutual TLS failed. Check both identities and approvals."
@@ -201,15 +214,20 @@ public partial class UsbipService : IDisposable
     private static bool MatchesEndpoint(ConnectedDevice d, TlsTunnelBridge.ImportBridge bridge) =>
         d.Port == bridge.DriverPort && d.ServerIP == "127.0.0.1" && d.ServicePort == bridge.Port && d.BusId == bridge.Bus;
 
-    private async Task ObserveDisconnectAsync(TlsTunnelBridge.ImportBridge bridge)
+    private async Task ObserveDisconnectAsync(TlsTunnelBridge.ImportBridge bridge, Task<int>? failedAttach = null)
     {
         bool released = false;
         try
         {
             await bridge.Completion.ConfigureAwait(false);
+            if (failedAttach != null)
+            {
+                bridge.DriverPort = await failedAttach.ConfigureAwait(false);
+                if (bridge.DriverPort <= 0 || _imports.ContainsKey(bridge.DriverPort)) return;
+            }
             // A VHCI port can already have been assigned to a different device.
             // Never detach by a cached port alone.
-            if (!(await ReadDriverPortsAsync()).Any(d => MatchesEndpoint(d, bridge)))
+            if ((await ReadDriverPortsAsync()).Count(d => MatchesEndpoint(d, bridge)) != 1)
                 released = true;
             else if (DriverAdapter != null)
             {
@@ -231,7 +249,8 @@ public partial class UsbipService : IDisposable
         {
             _imports.TryRemove(new(bridge.DriverPort, bridge));
             bridge.Dispose();
-            if (_imports.IsEmpty) Secure!.Report(bridge.Phone, released ? SecureState.Paired : SecureState.Failed);
+            if (failedAttach == null && _imports.IsEmpty)
+                Secure!.Report(bridge.Phone, released ? SecureState.Paired : SecureState.Failed);
             bridge.Released.TrySetResult(released);
         }
     }

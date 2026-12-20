@@ -52,7 +52,8 @@ public class FavoritesService : IFavoritesService
 
         var profile = _config.Secure?.Phone;
         if ((_config.Secure?.ForbidLegacy(serverIP) == true && profile?.Host != serverIP) ||
-            (profile != null && string.IsNullOrWhiteSpace(hardwareId)))
+            (profile != null && (string.IsNullOrWhiteSpace(hardwareId) ||
+                revision?.Length != 4 || !revision.All(Uri.IsHexDigit))))
             return OperationResult.Fail("Select a shared device from the verified phone.");
 
         // Check if already exists by BusId
@@ -121,7 +122,8 @@ public class FavoritesService : IFavoritesService
             var shared = await _usbip.ListRemoteDevicesAsync(phone.Host, ct);
             var matches = shared.Where(d => !string.IsNullOrEmpty(favorite.HardwareId) &&
                 d.HardwareId.Equals(favorite.HardwareId, StringComparison.OrdinalIgnoreCase) &&
-                (string.IsNullOrEmpty(favorite.Revision) || d.Revision == favorite.Revision)).ToList();
+                !string.IsNullOrEmpty(favorite.Revision) &&
+                d.Revision.Equals(favorite.Revision, StringComparison.OrdinalIgnoreCase)).ToList();
             if (matches.Count != 1 || (!favorite.MatchByHardwareId && matches[0].BusId != favorite.BusId) ||
                 !ReferenceEquals(secure.Phone, phone))
                 return ("", "", false);

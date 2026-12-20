@@ -155,6 +155,32 @@ public class KernelFeaturesTests
     }
 
     [Fact]
+    public void PrivateDiagnosticsExcludeIdentifiersFromEveryEntry()
+    {
+        var root = Directory.CreateTempSubdirectory("USBAnywhere-Diagnostics-");
+        try
+        {
+            const string marker = "synthetic-private-test";
+            File.WriteAllText(Path.Combine(root.FullName, "usbanywhere_test.log"), marker);
+            var path = KernelDiagnosticsService.ExportDiagnosticBundle(
+                Path.Combine(root.FullName, "bundle.zip"), [marker], marker,
+                connectedDevices: [new() { ServerIP = "192.0.2.1", Description = marker, Serial = marker }],
+                logsDirectory: root.FullName, privateSession: true);
+            using var zip = ZipFile.OpenRead(path);
+            Assert.Equal(2, zip.Entries.Count);
+            foreach (var entry in zip.Entries)
+            {
+                using var reader = new StreamReader(entry.Open());
+                var text = reader.ReadToEnd();
+                Assert.DoesNotContain(marker, text);
+                Assert.DoesNotContain("192.0.2.1", text);
+                Assert.DoesNotContain(root.FullName, text);
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void KernelDiagnosticsService_ExportDiagnosticBundle_IncludesCustomPortableLogsEvenWhenLocked()
     {
         string tempRoot = Path.Combine(Path.GetTempPath(), $"USBAnywhere_TestDiagDir_{Guid.NewGuid():N}");

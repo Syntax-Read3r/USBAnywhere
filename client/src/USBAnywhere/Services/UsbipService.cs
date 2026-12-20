@@ -28,7 +28,7 @@ namespace USBAnywhere.Services
         private readonly IUsbIdsService? _usbIds;
         private readonly IConfigService? _configService;
         private readonly ConcurrentDictionary<int, (string ServerIP, string BusId)> _portBindings = new();
-        private readonly ConcurrentDictionary<string, string> _knownDeviceHardwareIds = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, (string HardwareId, string? Revision)> _knownDevices = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, TlsTunnelBridge> _tlsBridges = new(StringComparer.OrdinalIgnoreCase);
         public bool AllowNativeVhci { get; set; } = true;
         internal bool EnablePostAttachQuirks { get; set; } = true;
@@ -236,7 +236,7 @@ namespace USBAnywhere.Services
                 {
                     if (!string.IsNullOrWhiteSpace(dev.BusId) && !string.IsNullOrWhiteSpace(dev.HardwareId))
                     {
-                        _knownDeviceHardwareIds[BuildDeviceKey(ip, dev.BusId)] = dev.HardwareId.Trim();
+                        _knownDevices[BuildDeviceKey(ip, dev.BusId)] = (dev.HardwareId.Trim(), null);
                     }
                 }
 
@@ -258,9 +258,11 @@ namespace USBAnywhere.Services
 
         internal Task<OperationResult> AttachFavoriteAsync(SecureProfile phone, FavoriteDevice favorite, CancellationToken ct) =>
             AttachDeviceWithResultAsync(phone.Host, favorite.BusId, favorite.ReceiveMode, ct,
-                hardwareId: favorite.HardwareId, serial: favorite.CustomSerial, requiredPhone: phone);
+                hardwareId: favorite.HardwareId, serial: favorite.CustomSerial, requiredPhone: phone, revision: favorite.Revision);
 
-        private async Task<OperationResult> AttachDeviceWithResultAsync(string ip, string busId, string? receiveMode, CancellationToken ct, string? description = null, string? hardwareId = null, string? serial = null, bool attachOnce = true, SecureProfile? requiredPhone = null)
+        private async Task<OperationResult> AttachDeviceWithResultAsync(string ip, string busId, string? receiveMode, CancellationToken ct,
+            string? description = null, string? hardwareId = null, string? serial = null, bool attachOnce = true,
+            SecureProfile? requiredPhone = null, string? revision = null)
         {
             if (string.IsNullOrWhiteSpace(ip) || string.IsNullOrWhiteSpace(busId))
             {
@@ -298,7 +300,11 @@ namespace USBAnywhere.Services
                 {
                     if (_changingTrust || phone == null || phone.Host != ip || !ReferenceEquals(phone, Secure?.Phone))
                         return OperationResult.Fail("Legacy transport blocked. Check secure pairing.");
-                    return await AttachSecureAsync(phone, busId, receiveMode, serial, route.Token, hardwareId ?? GetCachedHardwareId(ip, busId));
+                    if (requiredPhone != null && (string.IsNullOrEmpty(hardwareId) || string.IsNullOrEmpty(revision)))
+                        return OperationResult.Fail("Refresh the verified list and recreate this favorite.");
+                    if (requiredPhone == null && _knownDevices.TryGetValue(BuildDeviceKey(ip, busId), out var listed))
+                        (hardwareId, revision) = listed;
+                    return await AttachSecureAsync(phone, busId, receiveMode, serial, route.Token, hardwareId, revision);
                 }
                 return await AttachLegacyAsync(ip, busId, receiveMode, route.Token, description, hardwareId, serial, attachOnce);
             }
@@ -453,7 +459,7 @@ namespace USBAnywhere.Services
             $"{ip.Trim().ToLowerInvariant()}|{busId.Trim()}";
 
         internal string? GetCachedHardwareId(string ip, string busId) =>
-            _knownDeviceHardwareIds.TryGetValue(BuildDeviceKey(ip, busId), out var hwId) ? hwId : null;
+            _knownDevices.TryGetValue(BuildDeviceKey(ip, busId), out var device) ? device.HardwareId : null;
 
         private void TriggerPostAttachQuirksBestEffort(string ip, string busId, int attachedPort, string? explicitHardwareId)
         {

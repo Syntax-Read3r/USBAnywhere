@@ -67,7 +67,7 @@ public sealed partial class TlsTunnelBridge
         internal SecureProfile Phone { get; }
         internal int DriverPort { get; set; }
 
-        internal ImportBridge(SecureProfile phone, string bus, string? hardwareId, SslStream tls, CancellationToken lifetime)
+        internal ImportBridge(SecureProfile phone, string bus, string hardwareId, string revision, SslStream tls, CancellationToken lifetime)
         {
             Phone = phone;
             Bus = bus;
@@ -75,10 +75,10 @@ public sealed partial class TlsTunnelBridge
             _listener.Start(1);
             Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
             _stop = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
-            Completion = PumpAsync(request, hardwareId, tls, _stop.Token);
+            Completion = PumpAsync(request, hardwareId, revision, tls, _stop.Token);
         }
 
-        private async Task PumpAsync(byte[] request, string? hardwareId, SslStream tls, CancellationToken ct)
+        private async Task PumpAsync(byte[] request, string hardwareId, string revision, SslStream tls, CancellationToken ct)
         {
             using (tls)
             using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -95,7 +95,7 @@ public sealed partial class TlsTunnelBridge
                     await local.ReadExactlyAsync(received, token).ConfigureAwait(false);
                     if (!received.AsSpan().SequenceEqual(request))
                         throw new InvalidDataException("Unexpected loopback USB/IP request.");
-                    var reply = await SecureUsbip.ImportAsync(tls, Bus, hardwareId, token).ConfigureAwait(false);
+                    var reply = await SecureUsbip.ImportAsync(tls, Bus, hardwareId, revision, token).ConfigureAwait(false);
                     await local.WriteAsync(reply, token).ConfigureAwait(false);
                     _imported.TrySetResult();
 

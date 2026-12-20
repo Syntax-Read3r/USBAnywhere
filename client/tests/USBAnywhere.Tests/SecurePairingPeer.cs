@@ -58,6 +58,8 @@ internal sealed class SecurePairingPeer : IAsyncDisposable
     internal bool Plaintext { get; set; }
     internal bool Stall { get; set; }
     internal bool WrongDevice { get; set; }
+    internal ushort ImportRevision { get; set; } = 0x0100;
+    internal bool SimulateControlTransfer { get; set; }
     internal SslProtocols Protocol { get; set; } = SslProtocols.Tls13;
     internal SslProtocols Negotiated { get; private set; }
     internal string? VerifiedClient { get; private set; }
@@ -87,12 +89,13 @@ internal sealed class SecurePairingPeer : IAsyncDisposable
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
     }
 
-    private static byte[] Descriptor(string bus)
+    private static byte[] Descriptor(string bus, ushort revision = 0x0100)
     {
         var d = new byte[312];
         Encoding.ASCII.GetBytes(bus, d.AsSpan(256));
         BinaryPrimitives.WriteUInt16BigEndian(d.AsSpan(300), 0x1234);
         BinaryPrimitives.WriteUInt16BigEndian(d.AsSpan(302), 0xabcd);
+        BinaryPrimitives.WriteUInt16BigEndian(d.AsSpan(304), revision);
         d[311] = 1;
         return d;
     }
@@ -142,7 +145,20 @@ internal sealed class SecurePairingPeer : IAsyncDisposable
             var requested = Encoding.ASCII.GetString(id).TrimEnd('\0');
             if (!Buses.Contains(requested)) return;
             await tls.WriteAsync(new byte[] { 1, 17, 0, 3, 0, 0, 0, 0 }, ct);
-            await tls.WriteAsync(Descriptor(WrongDevice ? "5-5" : requested), ct);
+            await tls.WriteAsync(Descriptor(WrongDevice ? "5-5" : requested, ImportRevision), ct);
+            if (SimulateControlTransfer)
+            {
+                var submit = new byte[48];
+                await tls.ReadExactlyAsync(submit, ct);
+                if (BinaryPrimitives.ReadInt32BigEndian(submit) != 1 ||
+                    !submit.AsSpan(40).SequenceEqual(new byte[] { 0x80, 8, 0, 0, 0, 0, 1, 0 })) return;
+                var reply = new byte[49];
+                reply[3] = 3;
+                submit.AsSpan(4, 4).CopyTo(reply.AsSpan(4));
+                reply[15] = reply[27] = reply[48] = 1;
+                await tls.WriteAsync(reply, ct);
+                return;
+            }
             var buffer = new byte[256];
             int read;
             while ((read = await tls.ReadAsync(buffer, ct)) > 0)

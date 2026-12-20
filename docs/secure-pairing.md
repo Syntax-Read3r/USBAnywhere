@@ -38,6 +38,14 @@ Keep both apps running on the same reachable Wi-Fi network. Guest Wi-Fi may isol
 
 On replug or wake, Android may need fresh USB permission or a new local selection. Windows checks a fresh authenticated list for each opted-in favourite. With **Match by VID:PID** enabled, a unique match may follow a changed bus ID. USB identifiers alone cannot distinguish identical physical keys.
 
+**Automatic connection requires both approvals and a local USB grant.** Keep the Android server running and leave Windows automatic favorites enabled (`AutoConnectFavorites`, on by default). Choose **Always** for the intended favorite. Starting the Android service on insertion is a separate opt-in. If the server was stopped, open Server and grant permission if needed.
+
+**No unique readable serial** means selection lasts for the current attachment only. Select the device again after unplugging or Android process restart. Duplicate serials can clear a saved selection. Windows cannot use a reused bus number or VID/PID to restore Android authorization.
+
+Windows compares the listed VID/PID and revision with the IMPORT response before passing it to the driver. A mismatch stops attachment. Refresh and check the device on the phone. If a saved favorite lacks the revision or the device firmware changed, remove that favorite and add it again from the verified list. A persistent difference between Android's reported version and USB descriptor requires investigation.
+
+On suspend Windows closes secure tunnels even when the ordinary auto-detach setting is off. On wake only eligible favorites reconnect. Use test data for diagnostics. Windows private diagnostic bundles omit raw logs and device lists.
+
 For an address change edit the address in **Pair**, compare the fingerprints and re-pair. Favourites follow the same pair of certificates. A different identity requires new approval and new favourite consent. Neither DNS nor discovery migrates a pin.
 
 ## Stop sharing and recover
@@ -93,7 +101,9 @@ git -C ..\USBAnywhere-Android rev-parse HEAD
 .\tools\Test-SecurePairing.ps1 -AndroidRepo ..\USBAnywhere-Android
 ```
 
-The launcher uses a private temporary directory and isolated Android sources. Windows writes `client.sha256` and starts Android's `tools/Start-SecurePairingPeer.ps1 -WorkDir <path>`. The JVM listens on an ephemeral loopback port and writes `ready.json` atomically with integer `port` and lowercase `serverSha256`. Both files use UTF-8 without BOM. Windows verifies mutual TLS 1.3, DEVLIST with one synthetic device at `1-2`, IMPORT on a fresh connection, denial of an unapproved PC and a wrong phone pin, then a final positive control. Expect PASS and exit code 0. A missing counterpart is pending. Timeouts and failed assertions return nonzero. The launcher signals `stop` and cleans up. Test ports cannot be set in production.
+The launcher uses a private temporary directory and isolated Android sources. Windows writes `client.sha256` and starts Android's `tools/Start-SecurePairingPeer.ps1 -WorkDir <path>`. The JVM listens on an ephemeral loopback port and writes `ready.json` atomically with integer `port` and lowercase `serverSha256`. Both files use UTF-8 without BOM. Windows verifies mutual TLS 1.3, DEVLIST with one synthetic device at `1-2`, IMPORT on a fresh connection through the production loopback bridge, a verified GET_CONFIGURATION transfer, denial of an unapproved PC and a wrong phone pin, then a final positive control. Expect PASS and exit code 0. A missing counterpart is pending. Timeouts and failed assertions return nonzero. The launcher signals `stop` and cleans up. Test ports cannot be set in production.
+
+The simulated driver sends USB/IP CMD_SUBMIT. Android parses the request with its production command reader and a synthetic device returns configuration 1 through the production RET_SUBMIT writer. Windows verifies the command, sequence, status, length, error count and payload. The peer checks that the USB lease was released before server shutdown. Real driver attachment, Android Keystore, hardware USB transfers and physical touch remain separate device checks.
 
 | Evidence to record | Revision, platform or link | Pass / fail / pending |
 | --- | --- | --- |

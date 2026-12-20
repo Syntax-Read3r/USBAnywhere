@@ -34,6 +34,9 @@ public class SecurePairingTests
         internal int Port;
         internal string? Bus;
         internal int Detaches;
+        internal TaskCompletionSource? FinishAttach;
+        internal readonly TaskCompletionSource Imported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource CleanupChecked = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal (string Host, string Port, bool Once)? NativeArgs;
         internal IReadOnlyList<string>? CliArgs;
         internal bool Reused;
@@ -67,11 +70,17 @@ public class SecurePairingTests
             await stream.WriteAsync(request.AsMemory(0, 4), ct);
             await stream.WriteAsync(request.AsMemory(4), ct);
             await stream.ReadExactlyAsync(new byte[320], ct);
+            Imported.TrySetResult();
+            if (FinishAttach != null) await FinishAttach.Task;
             return 7;
         }
 
-        public List<ConnectedDevice> ReadPorts() => Bus == null ? [] :
-            [new() { Port = 7, BusId = Bus, ServerIP = "127.0.0.1", ServicePort = Reused || FakeSuccess ? Port + 1 : Port }];
+        public List<ConnectedDevice> ReadPorts()
+        {
+            if (FinishAttach?.Task.IsCompleted == true) CleanupChecked.TrySetResult();
+            return Bus == null ? [] :
+                [new() { Port = 7, BusId = Bus, ServerIP = "127.0.0.1", ServicePort = Reused || FakeSuccess ? Port + 1 : Port }];
+        }
 
         public void Detach(int port)
         {
@@ -339,10 +348,48 @@ public class SecurePairingTests
     }
 
     [Fact]
+    public async Task SecureFavoriteRequiresMatchingRevision()
+    {
+        await using var rig = new Rig();
+        Assert.False(rig.Favorites.AddFavorite(Host, "1-2", "USB", true, "low-latency", "1234:abcd").Success);
+        Assert.True(rig.Favorites.AddFavorite(Host, "1-2", "USB", true, "low-latency", "1234:abcd", revision: "0100").Success);
+        var favorite = Assert.Single(rig.Favorites.GetFavorites());
+        foreach (var revision in new string?[] { null, "", "0101" })
+        {
+            favorite.Revision = revision;
+            Assert.False((await rig.Favorites.ReconnectSecureAsync(favorite, true, default)).Success);
+        }
+        Assert.Null(rig.Driver.Client);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangedRevisionBetweenListAndImportBlocksDriver(bool automatic)
+    {
+        await using var rig = new Rig();
+        rig.Peer.ImportRevision = 0x0101;
+        if (automatic)
+        {
+            rig.Favorites.AddFavorite(Host, "1-2", "USB", true, "low-latency", "1234:abcd", revision: "0100");
+            var favorite = Assert.Single(rig.Favorites.GetFavorites());
+            Assert.False((await rig.Favorites.ReconnectSecureAsync(favorite, true, default)).Success);
+        }
+        else
+        {
+            Assert.Single(await rig.Service.ListDevicesAsync(Host));
+            Assert.False(await rig.Service.AttachDeviceAsync(Host, "1-2"));
+        }
+        Assert.Equal(2, rig.Peer.Requests.Count);
+        Assert.Empty(await rig.Service.GetConnectedDevicesAsync());
+        Assert.NotEqual(SecureState.Attached, rig.Trust.State);
+    }
+
+    [Fact]
     public async Task ReconnectRequiresOptInActiveSessionUniqueMatchAndSameApproval()
     {
         await using var rig = new Rig();
-        rig.Favorites.AddFavorite(Host, "1-2", "USB", false, "low-latency", "1234:abcd", "legacy.example");
+        rig.Favorites.AddFavorite(Host, "1-2", "USB", false, "low-latency", "1234:abcd", "legacy.example", revision: "0100");
         var favorite = Assert.Single(rig.Favorites.GetFavorites());
         Assert.False((await rig.Favorites.ReconnectSecureAsync(favorite, true, default)).Success);
         favorite.AutoConnect = true;
@@ -372,6 +419,48 @@ public class SecurePairingTests
         Assert.True(rig.Service.ForbidLegacy(Host));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevocationCleansUpOnlyTheMatchingLateDriverPort(bool reused)
+    {
+        await using var rig = new Rig();
+        rig.Driver.Native = true;
+        rig.Driver.FinishAttach = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = rig.Service.AttachDeviceAsync(Host, "1-2");
+        try
+        {
+            await rig.Driver.Imported.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await rig.Service.ChangeTrustAsync(null).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(await pending);
+            Assert.Equal(0, rig.Driver.Detaches);
+            rig.Driver.Reused = reused;
+        }
+        finally { rig.Driver.FinishAttach.TrySetResult(); }
+        await rig.Driver.CleanupChecked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (!reused) await EventuallyAsync(() => rig.Driver.Detaches == 1);
+        Assert.Equal(reused ? 0 : 1, rig.Driver.Detaches);
+        Assert.Equal(reused ? "1-2" : null, rig.Driver.Bus);
+        Assert.Equal(SecureState.Unpaired, rig.Trust.State);
+    }
+
+    [Fact]
+    public async Task SuspendAndRepeatedReattachUseFreshAuthenticatedBridges()
+    {
+        await using var rig = new Rig();
+        rig.Favorites.AddFavorite(Host, "1-2", "USB", true, "low-latency", "1234:abcd", revision: "0100");
+        var favorite = Assert.Single(rig.Favorites.GetFavorites());
+        for (int cycle = 1; cycle <= 3; cycle++)
+        {
+            Assert.True((await rig.Favorites.ReconnectSecureAsync(favorite, true, default)).Success);
+            Assert.Equal(2 * cycle, rig.Peer.Connections.Count);
+            Assert.Empty(rig.Service.DetachAllConnectedDevicesFastForSuspend());
+            await EventuallyAsync(() => rig.Trust.State == SecureState.Paired);
+            Assert.Equal(cycle, rig.Driver.Detaches);
+            Assert.Empty(await rig.Service.GetConnectedDevicesAsync());
+        }
+    }
+
     [Fact]
     public async Task RevocationCancelsHandshake()
     {
@@ -391,7 +480,7 @@ public class SecurePairingTests
         using var monitor = new ConnectionMonitorService(rig.Service, rig.Favorites);
         monitor.AddDevice(Host, "1-2");
         Assert.Null(monitor.GetMonitoredDevice(Host, "1-2"));
-        rig.Favorites.AddFavorite(Host, "1-2", "USB", true, "low-latency", "1234:abcd");
+        rig.Favorites.AddFavorite(Host, "1-2", "USB", true, "low-latency", "1234:abcd", revision: "0100");
         rig.Config.Load().EnforceSessionIsolation = false;
         monitor.AddDevice(Host, "1-2", initiallyConnected: false);
         var target = Assert.IsType<MonitoredDevice>(monitor.GetMonitoredDevice(Host, "1-2"));
@@ -408,7 +497,7 @@ public class SecurePairingTests
     public async Task RemoteRevocationDuringUseStopsRetriesUntilReapproval()
     {
         await using var rig = new Rig();
-        rig.Favorites.AddFavorite(Host, "1-2", "USB", true, "low-latency", "1234:abcd");
+        rig.Favorites.AddFavorite(Host, "1-2", "USB", true, "low-latency", "1234:abcd", revision: "0100");
         var fav = Assert.Single(rig.Favorites.GetFavorites());
         Assert.True((await rig.Favorites.ReconnectSecureAsync(fav, true, default)).Success);
         rig.Peer.Approved = new string('0', 64);
@@ -427,7 +516,7 @@ public class SecurePairingTests
     public async Task ActiveIdentityChangeCancelsTransferAndRejectsOldFavorites()
     {
         await using var rig = new Rig();
-        rig.Favorites.AddFavorite(Host, "1-2", "USB", true, "low-latency", "1234:abcd");
+        rig.Favorites.AddFavorite(Host, "1-2", "USB", true, "low-latency", "1234:abcd", revision: "0100");
         var fav = Assert.Single(rig.Favorites.GetFavorites());
         Assert.True((await rig.Favorites.ReconnectSecureAsync(fav, true, default)).Success);
         Assert.NotNull(rig.Service.GetCachedHardwareId(Host, "1-2"));

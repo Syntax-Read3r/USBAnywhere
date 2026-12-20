@@ -88,14 +88,15 @@ internal static class SecureUsbip
         return devices;
     }
 
-    internal static async Task<byte[]> ImportAsync(Stream stream, string bus, string? hardwareId, CancellationToken ct)
+    internal static async Task<byte[]> ImportAsync(Stream stream, string bus, string hardwareId, string revision, CancellationToken ct)
     {
         await stream.WriteAsync(Import(bus), ct);
         var header = await ReplyAsync(stream, 3, ct);
         var bytes = new byte[DeviceSize];
         await stream.ReadExactlyAsync(bytes, ct);
         var device = Device(bytes, "");
-        if (device.BusId != bus || (hardwareId != null && !device.HardwareId.Equals(hardwareId, StringComparison.OrdinalIgnoreCase)))
+        if (device.BusId != bus || !device.HardwareId.Equals(hardwareId, StringComparison.OrdinalIgnoreCase) ||
+            !device.Revision.Equals(revision, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The shared device changed. Refresh and select it again.");
         return [.. header, .. bytes];
     }
