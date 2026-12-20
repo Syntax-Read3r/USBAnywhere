@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Syntax-Read3r/USBAnywhere-Android
-          ref: 45f36fa5a517b411330d357dcefb37b9aa0c7fe0
+          ref: 96572af9ef577393ade3bed01575a217ac186edc
           path: USBAnywhere-Android
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
@@ -42,8 +42,7 @@ jobs:
           dotnet test client/tests/USBAnywhere.Tests -c Release
       - name: Prepare the JVM peer
         run: |
-          & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" "platforms;android-37" "build-tools;36.0.0"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem "$env:ANDROID_HOME\platforms" -Name
           Set-Location ..\USBAnywhere-Android
           .\gradlew.bat testDebugUnitTest --no-daemon --console=plain
       - name: Verify mutual TLS and a USB control transfer
