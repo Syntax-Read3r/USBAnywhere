@@ -1,0 +1,74 @@
+name: Windows Secure Pairing preview
+on:
+  push:
+    branches: [feature/secure-pairing]
+    paths: ['.github/workflows/pairing-preview.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: github.repository == 'Syntax-Read3r/USBAnywhere'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: USBAnywhere
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: USBAnywhere
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Syntax-Read3r/USBAnywhere-Android
+          ref: 45f36fa5a517b411330d357dcefb37b9aa0c7fe0
+          path: USBAnywhere-Android
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: '9.0.x'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Select .NET 9 and test the Windows client
+        run: |
+          $sdk = dotnet --list-sdks | Where-Object { $_ -match '^9\.0\.\d+ ' } | Select-Object -Last 1
+          if (!$sdk) { throw 'Missing .NET 9 SDK' }
+          @{sdk=@{version=$sdk.Split(' ')[0]}} | ConvertTo-Json | Set-Content global.json
+          dotnet test client/tests/USBAnywhere.Tests -c Release
+      - name: Prepare the JVM peer
+        run: |
+          & "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat" "platforms;android-37" "build-tools;36.0.0"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location ..\USBAnywhere-Android
+          .\gradlew.bat testDebugUnitTest --no-daemon --console=plain
+      - name: Verify mutual TLS and a USB control transfer
+        run: .\tools\Test-SecurePairing.ps1 -AndroidRepo ..\USBAnywhere-Android
+      - name: Package the Windows x64 portable client
+        run: |
+          $dir = 'USBAnywhere-3.7.1-preview.1-win-x64'
+          dotnet publish client/src/USBAnywhere/USBAnywhere.csproj -c Release -r win-x64 --self-contained true -o $dir -p:Version=3.7.1-preview.1 -p:AssemblyVersion=3.7.1.0 -p:FileVersion=3.7.1.1 -p:InformationalVersion=3.7.1-preview.1 -p:DebugType=None -p:DebugSymbols=false
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ((Get-Item "$dir/USBAnywhere.exe").VersionInfo.FileVersion -ne '3.7.1.1') { throw 'Unexpected build version' }
+          foreach ($file in 'usbipw.exe','usbip.exe','devnode.exe','resources.dll','libusbip.dll','usb.ids','usb.ids.extra') {
+            Copy-Item -LiteralPath "client/Portable/$file" -Destination $dir -Force
+          }
+          Copy-Item -LiteralPath LICENSE,docs/secure-pairing.md -Destination $dir
+          New-Item -ItemType File -Path "$dir/portable.flag" | Out-Null
+          New-Item -ItemType Directory -Path "$dir/data" | Out-Null
+          Set-Content "$dir/data/config.json" '{"AutoScanOnStart":false,"LocalApiEnabled":false,"Favorites":[]}'
+          Compress-Archive -LiteralPath $dir -DestinationPath "$dir.zip"
+          $digest = (Get-FileHash "$dir.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $dir.zip" | Tee-Object -FilePath SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-preview
+          path: |
+            USBAnywhere/USBAnywhere-3.7.1-preview.1-win-x64.zip
+            USBAnywhere/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
